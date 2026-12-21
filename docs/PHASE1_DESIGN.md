@@ -45,3 +45,11 @@ S3 "Second Order Bonus": retailer's 2nd order in the calendar month (cancelled o
 Stacking: S2 and S3 BOTH apply when both qualify. S1 independent.
 Scope/dates: vary per scheme -> engine must support scope (all / distributor / salesman) and start/end per scheme. More scheme types expected -> rules are data (RuleJSON), not code.
 Engine requirement: month-order-count condition (needs per-retailer confirmed-order counter, excludes Cancelled).
+
+## 9. Pricing decisions (owner, 22-Dec-2026)
+- Price tiers (GST 5% inclusive): MRP, Retailer LC, Distributor, Super Stockist. Formula: LC=MRP/1.2, Dist=LC/1.08, SS=Dist/1.08.
+- Salesman orders for retailers use Retailer LC. Wholesalers and sub-distributors use the DISTRIBUTOR price for now; separate price lists later => price tier must be a setting per party type, not hard-coded.
+- Scheme 1: Rs40 off per 250g pouch on the GST-inclusive price (retailer pays 168.33).
+- Only 20g Tams/Crazy Poms boxes (B006) + refill packs (B007) circulate now; 16g (B001) inactive until launch. Active flags in DEV Master_Products: 32 Yes.
+- DEV Master_Products loaded (92 rows). Cols A-F keep legacy layout; extra cols G-N appended. Live sheet untouched.
+- Open: Party type column (far right of New_Parties) to choose price tier - needs owner OK before any change.
