@@ -75,3 +75,11 @@ NOT YET TESTED: sheet glue inside real Apps Script; concurrency/budget-ledger/du
 - DEV real-server order test PASSED: 8 simultaneous orders in 23 s (was 163 s), 0 busy, same order x5 saved once, 3 concurrent orders of one retailer => exactly 1 earns S3.
 - Open decision: reports show before-scheme or net value (both stored).
 - Next (Phase 3b): salesman cart preview + "scheme to be confirmed" banner + retry/offline queue; distributor paid/free/pending view; admin Scheme Management. Needs a DEV-hosted copy of pages (separate free repo/Pages or local file) so live pages stay untouched.
+
+## 15. Phase 3b decisions (22-Dec-2026)
+- Reports show BOTH "before schemes" (gross) and "net after schemes" (gross - discount).
+- Single free-goods pouches added to DEV Master_Products (Active=No, price 0, category "Free goods pouch"); reward names shown on all screens.
+- Admin Schemes tab (DEV): list, builder, simulator, report (CSV), history. Edits to a live scheme create a new version and pause it until re-approved; old orders keep the version they used.
+- Maker-checker (creator cannot approve) is OFF by default; turn on with Script Property SCHEME_MAKER_CHECKER=Y.
+- Distributor Schemes tab: paid, free earned/dispatched/pending, partial dispatch (retry-safe by requestId).
+- Engine 2026.12.22-3, app 2026.12.22-dev4.

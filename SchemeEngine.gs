@@ -317,7 +317,7 @@ function schemePreview(orderJson){
   if (sh && sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,8).getValues().forEach(function(r){
     rows.push({oid:r[0],date:r[1] instanceof Date?Utilities.formatDate(r[1],'Asia/Kolkata','yyyy-MM-dd'):String(r[1]).slice(0,10),status:r[3],bid:r[6]}); });
   c.orderCountInMonth = countConfirmedOrdersInMonth(rows, order.bid, String(order.date).slice(0,7), order.oid);
-  return evaluateSchemes(order, c);
+  var pv = evaluateSchemes(order, c); addRewardNames_(pv, c.products); return pv;
 }
 
 // ───────────── Part D: Ledgers (budget reservation + free-goods tracking) ─────
@@ -505,6 +505,7 @@ function submitOrderV2(order){
     c.budgetUsed = used;
     var ev = evaluateSchemes(eo, c);
     var diffs = compareProvisional(order.provisional, ev);
+    addRewardNames_(ev, c.products);
     var reserved = [];
     try {
       // 4) reserve budget (inside the same lock => no other order can sneak in)
@@ -617,4 +618,255 @@ function cleanupOrderStress(){
     for (var r = sh.getLastRow(); r >= 2; r--) if (String(sh.getRange(r,1).getValue()).indexOf('STRESS-') === 0) sh.deleteRow(r); });
   var bl = ss.getSheetByName(TAB_BUDGET_LEDGER);
   for (var r = bl.getLastRow(); r >= 2; r--) if (String(bl.getRange(r,6).getValue()).indexOf('STRESS-') === 0) bl.deleteRow(r);
+}
+
+
+// ───────────── Part F: Scheme admin, distributor benefits, reports (DEV) ─────
+// Admin and distributor calls are checked ON THE SERVER with the same PINs the login screens use.
+var KNOWN_BENEFITS = ['DISCOUNT_PER_UNIT','FREE_PER_BOX_IN_FLAVOUR_PAIR','FREE_FIXED','SLAB_PERCENT','FREE_PER_N_UNITS'];
+var STATUS_FLOW = { 'Draft':['Pending Approval','Active','Withdrawn'], 'Pending Approval':['Active','Draft','Withdrawn'],
+                    'Active':['Suspended','Withdrawn'], 'Suspended':['Active','Withdrawn'], 'Withdrawn':[] };
+
+function addRewardNames_(ev, products){
+  (ev.applied||[]).forEach(function(a){ (a.freeLines||[]).forEach(function(l){ var p = products && products[l.rewardSku]; l.rewardName = p ? p.name : l.rewardSku; }); });
+}
+function adminOk_(pin){ return String(pin||'').trim() === (PropertiesService.getScriptProperties().getProperty('ADMIN_PIN') || '0000'); }
+function makerChecker_(){ return PropertiesService.getScriptProperties().getProperty('SCHEME_MAKER_CHECKER') === 'Y'; }
+function d10_(v){ return v instanceof Date ? Utilities.formatDate(v,'Asia/Kolkata','yyyy-MM-dd') : String(v||'').slice(0,10); }
+function audit_(ss, code, action, actor, before, after){
+  var sh = ss.getSheetByName(TAB_SCHEME_AUDIT);
+  sh.appendRow([new Date(), code, action, actor, before ? String(before).slice(0,1500) : '', after ? String(after).slice(0,1500) : '']);
+}
+function lockedRun_(fn){
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) return { ok:false, retry:true, error:'Busy - please try again' };
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+// Dry-run a scheme definition through the real engine: catches broken rules BEFORE they can touch an order.
+function validateSchemeDef_(s){
+  if (!s.name || !String(s.name).trim()) return 'Scheme name is required';
+  if (!(Number(s.priority) >= 0)) return 'Priority must be a number';
+  var re = /^\d{4}-\d{2}-\d{2}$/;
+  if (s.start && !re.test(s.start)) return 'Start date must be yyyy-mm-dd';
+  if (s.end && !re.test(s.end)) return 'End date must be yyyy-mm-dd';
+  if (s.start && s.end && s.end < s.start) return 'End date is before start date';
+  if (s.budget !== '' && s.budget != null && !(Number(s.budget) >= 0)) return 'Budget must be a number';
+  var rule = s.rule;
+  if (!rule || typeof rule !== 'object') return 'Rule is missing';
+  if (!rule.benefits || !rule.benefits.length) return 'Rule needs at least one benefit';
+  for (var i = 0; i < rule.benefits.length; i++) if (KNOWN_BENEFITS.indexOf(rule.benefits[i].type) < 0) return 'Unknown benefit type: ' + rule.benefits[i].type;
+  var sc = s.scopes || [];
+  for (var j = 0; j < sc.length; j++) {
+    if (['DISTRIBUTOR','SALESMAN','RETAILER'].indexOf(sc[j].type) < 0) return 'Bad scope type: ' + sc[j].type;
+    if (['INCLUDE','EXCLUDE'].indexOf(sc[j].mode) < 0) return 'Bad scope mode: ' + sc[j].mode;
+    if (!sc[j].value) return 'Scope value is empty';
+  }
+  try {
+    var ctx = { schemes:[{code:'X',name:s.name,type:s.type,status:'Active',priority:Number(s.priority)||0,start:'',end:'',budget:null,version:1,exclusiveGroup:null,scopes:[],rule:rule}],
+                products:{}, orderCountInMonth:1, budgetUsed:{} };
+    evaluateSchemes({oid:'DRY',smId:'X',distributor:'X',bid:'X',date:'2026-01-01',items:[{code:'KCTM01B006',qty:1,price:1}]}, ctx);
+  } catch (e) { return 'Rule did not run: ' + (e.message || e); }
+  return null;
+}
+
+function schemeList(pin){
+  if (!adminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
+  var ss = SpreadsheetApp.openById(SHEET_ID), c = loadSchemeContext_();
+  var used = {}; tabRows_(ss, TAB_BUDGET_LEDGER, 7).forEach(function(r){ var k=String(r[2]); used[k] = RuleCore.round2((used[k]||0) + (r[3]==='RESERVE' ? Number(r[4]) : -Number(r[4]))); });
+  var ben = {}; tabRows_(ss, TAB_BENEFIT_LEDGER, 8).forEach(function(r){ var k=String(r[1]); var b = ben[k] = ben[k] || {earned:0,dispatched:0,pending:0,cancelled:0};
+    b.earned += Number(r[3]); b.dispatched += Number(r[4]); b.pending += Number(r[5]); b.cancelled += Number(r[6]); });
+  var meta = {}; tabRows_(ss, TAB_SCHEMES, 13).forEach(function(r){ meta[String(r[0])] = { createdBy:r[10], approvedBy:r[11], updatedAt: r[12] instanceof Date ? r[12].toISOString() : String(r[12]||'') }; });
+  var used2 = {}; tabRows_(ss, TAB_ORDER_SCHEME, 14).forEach(function(r){ var k=String(r[1]); used2[k] = (used2[k]||0) + 1; });
+  return { ok:true, makerChecker: makerChecker_(), schemes: c.schemes.map(function(s){
+    return { code:s.code, name:s.name, type:s.type, status:s.status, priority:s.priority, start:s.start, end:s.end, budget:s.budget,
+             version:s.version, exclusiveGroup:s.exclusiveGroup, scopes:s.scopes, rule:s.rule, budgetUsed: used[s.code]||0,
+             benefits: ben[s.code]||{earned:0,dispatched:0,pending:0,cancelled:0}, timesApplied: used2[s.code]||0,
+             createdBy:(meta[s.code]||{}).createdBy||'', approvedBy:(meta[s.code]||{}).approvedBy||'', updatedAt:(meta[s.code]||{}).updatedAt||'' }; }) };
+}
+
+function writeSchemeRow_(sh, rowNo, vals){
+  var rg = sh.getRange(rowNo, 1, 1, vals.length);
+  sh.getRange(rowNo, 6, 1, 2).setNumberFormat('@');            // keep dates as text
+  rg.setValues([vals]);
+}
+
+function schemeSave(pin, actor, s){
+  if (!adminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
+  if (!actor) return { ok:false, error:'Your name is required' };
+  var err = validateSchemeDef_(s); if (err) return { ok:false, error:err };
+  return lockedRun_(function(){
+    var ss = SpreadsheetApp.openById(SHEET_ID), sch = ss.getSheetByName(TAB_SCHEMES), rl = ss.getSheetByName(TAB_SCHEME_RULES), sp = ss.getSheetByName(TAB_SCHEME_SCOPE);
+    var rows = tabRows_(ss, TAB_SCHEMES, 13), now = new Date(), code = String(s.code||'').trim(), idx = -1;
+    for (var i = 0; i < rows.length; i++) if (String(rows[i][0]) === code) { idx = i; break; }
+    var bud = (s.budget === '' || s.budget == null) ? '' : Number(s.budget);
+    var scopes = (s.scopes||[]).map(function(x){ return [null, x.type, String(x.value).trim(), x.mode]; });
+    var rule = JSON.stringify(s.rule);
+    if (idx < 0) {                                                   // ---- create
+      var max = 0; rows.forEach(function(r){ var m = /^S(\d+)$/.exec(String(r[0])); if (m) max = Math.max(max, Number(m[1])); });
+      code = 'S' + (max + 1);
+      writeSchemeRow_(sch, sch.getLastRow() + 1, [code, s.name, s.type||'FREE_GOODS', 'Draft', Number(s.priority)||0, s.start||'', s.end||'', bud, 1, s.exclusiveGroup||'', actor, '', now]);
+      rl.appendRow([code, 1, rule]);
+      scopes.forEach(function(x){ sp.appendRow([code, x[1], x[2], x[3]]); });
+      audit_(ss, code, 'CREATE', actor, '', JSON.stringify({name:s.name, rule:s.rule, scopes:s.scopes}));
+      return { ok:true, code:code, version:1, status:'Draft', message:'Saved as Draft. Approve it to make it live.' };
+    }
+    var row = rows[idx], status = String(row[3]), ver = Number(row[8]) || 1, sheetRow = idx + 2;
+    var before = JSON.stringify({name:row[1], status:status, version:ver});
+    if (status === 'Withdrawn') return { ok:false, error:'A withdrawn scheme cannot be edited. Duplicate it instead.' };
+    var newVer = status === 'Draft' ? ver : ver + 1, newStatus = 'Draft';
+    writeSchemeRow_(sch, sheetRow, [code, s.name, s.type||row[2], newStatus, Number(s.priority)||0, s.start||'', s.end||'', bud, newVer, s.exclusiveGroup||'', row[10], '', now]);
+    if (newVer === ver) {                                            // Draft edit in place
+      var rr = tabRows_(ss, TAB_SCHEME_RULES, 3);
+      for (var k = 0; k < rr.length; k++) if (String(rr[k][0]) === code && Number(rr[k][1]) === ver) { rl.getRange(k+2, 3).setValue(rule); break; }
+    } else rl.appendRow([code, newVer, rule]);                       // new version; old versions stay for history
+    // replace scope rows of this scheme
+    for (var q = sp.getLastRow(); q >= 2; q--) if (String(sp.getRange(q,1).getValue()) === code) sp.deleteRow(q);
+    scopes.forEach(function(x){ sp.appendRow([code, x[1], x[2], x[3]]); });
+    audit_(ss, code, 'EDIT', actor, before, JSON.stringify({name:s.name, version:newVer, rule:s.rule, scopes:s.scopes}));
+    return { ok:true, code:code, version:newVer, status:newStatus,
+             message: newVer > ver ? 'Saved as version ' + newVer + ' (Draft). The scheme is paused until you approve it again. Old orders keep their old version.' : 'Draft updated.' };
+  });
+}
+
+function schemeSetStatus(pin, actor, code, newStatus){
+  if (!adminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
+  if (!actor) return { ok:false, error:'Your name is required' };
+  return lockedRun_(function(){
+    var ss = SpreadsheetApp.openById(SHEET_ID), sch = ss.getSheetByName(TAB_SCHEMES), rows = tabRows_(ss, TAB_SCHEMES, 13), idx = -1;
+    for (var i = 0; i < rows.length; i++) if (String(rows[i][0]) === code) { idx = i; break; }
+    if (idx < 0) return { ok:false, error:'Scheme not found' };
+    var cur = String(rows[idx][3]), allowed = STATUS_FLOW[cur] || [];
+    if (allowed.indexOf(newStatus) < 0) return { ok:false, error:'Cannot change ' + cur + ' to ' + newStatus };
+    var mc = makerChecker_();
+    if (newStatus === 'Active') {
+      if (mc && cur === 'Draft') return { ok:false, error:'Send for approval first (maker-checker is on)' };
+      if (mc && cur === 'Pending Approval' && String(actor).trim().toLowerCase() === String(rows[idx][10]).trim().toLowerCase())
+        return { ok:false, error:'The person who created a scheme cannot approve it' };
+      if (cur === 'Draft' || cur === 'Pending Approval') {
+        var c = loadSchemeContext_(), s = c.schemes.filter(function(x){ return x.code === code; })[0];
+        var err = validateSchemeDef_({name:s.name,type:s.type,priority:s.priority,start:s.start,end:s.end,budget:s.budget==null?'':s.budget,rule:s.rule,scopes:s.scopes});
+        if (err) return { ok:false, error:'Cannot activate: ' + err };
+      }
+      sch.getRange(idx+2, 12).setValue(actor);
+    }
+    sch.getRange(idx+2, 4).setValue(newStatus); sch.getRange(idx+2, 13).setValue(new Date());
+    audit_(ss, code, 'STATUS', actor, cur, newStatus);
+    return { ok:true, code:code, status:newStatus };
+  });
+}
+
+function schemeDuplicate(pin, actor, code){
+  if (!adminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
+  var c = loadSchemeContext_(), s = c.schemes.filter(function(x){ return x.code === code; })[0];
+  if (!s) return { ok:false, error:'Scheme not found' };
+  return schemeSave(pin, actor, { name:s.name + ' (copy)', type:s.type, priority:s.priority, start:s.start, end:s.end,
+    budget:s.budget==null?'':s.budget, exclusiveGroup:s.exclusiveGroup||'', rule:s.rule, scopes:s.scopes });
+}
+
+function schemeAudit(pin, code){
+  if (!adminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
+  var ss = SpreadsheetApp.openById(SHEET_ID);
+  var rows = tabRows_(ss, TAB_SCHEME_AUDIT, 6).filter(function(r){ return !code || String(r[1]) === code; }).slice(-200).reverse();
+  return { ok:true, rows: rows.map(function(r){ return { time: r[0] instanceof Date ? r[0].toISOString() : String(r[0]), code:r[1], action:r[2], actor:r[3], before:r[4], after:r[5] }; }) };
+}
+
+// Orders grouped by order number (Orders has one row per product line)
+function ordersGrouped_(ss){
+  var sh = ss.getSheetByName(TAB_ORDERS), out = {}, order = [];
+  if (!sh || sh.getLastRow() < 2) return { map:out, list:order };
+  sh.getRange(2, 1, sh.getLastRow() - 1, 20).getValues().forEach(function(r){
+    var oid = String(r[0]); if (!oid) return;
+    var o = out[oid];
+    if (!o) { o = out[oid] = { oid:oid, date:d10_(r[1]), status:String(r[3]), smId:String(r[4]), smName:String(r[5]), bid:String(r[6]), buyer:String(r[7]),
+                                 distributor:String(r[19]||''), lines:[], gross:0 }; order.push(o); }
+    o.lines.push({ code:String(r[10]), name:String(r[11]), qty:Number(r[12]), price:Number(r[13]), total:Number(r[14]) });
+    o.gross = RuleCore.round2(o.gross + Number(r[14]));
+  });
+  return { map:out, list:order };
+}
+function schemeTotalsByOid_(ss){
+  var t = {}; tabRows_(ss, TAB_ORDER_SCHEME, 14).forEach(function(r){ var k = String(r[0]); var x = t[k] = t[k] || {discount:0, free:0}; x.discount = RuleCore.round2(x.discount + Number(r[8]||0)); x.free += Number(r[7]||0); });
+  return t;
+}
+
+function schemeReport(pin, from, to){
+  if (!adminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
+  var ss = SpreadsheetApp.openById(SHEET_ID), g = ordersGrouped_(ss), st = schemeTotalsByOid_(ss), c = loadSchemeContext_();
+  var tot = { orders:0, gross:0, discount:0, net:0, freeQty:0 }, bySm = {}, byDist = {}, byScheme = {};
+  g.list.forEach(function(o){
+    if (o.status === 'Cancelled') return;
+    if (from && o.date < from) return; if (to && o.date > to) return;
+    var x = st[o.oid] || {discount:0, free:0}, net = RuleCore.round2(o.gross - x.discount);
+    tot.orders++; tot.gross = RuleCore.round2(tot.gross + o.gross); tot.discount = RuleCore.round2(tot.discount + x.discount); tot.net = RuleCore.round2(tot.net + net); tot.freeQty += x.free;
+    [[bySm, o.smId + '|' + o.smName], [byDist, o.distributor || '-']].forEach(function(p){
+      var a = p[0][p[1]] = p[0][p[1]] || { key:p[1], orders:0, gross:0, discount:0, net:0, freeQty:0 };
+      a.orders++; a.gross = RuleCore.round2(a.gross + o.gross); a.discount = RuleCore.round2(a.discount + x.discount); a.net = RuleCore.round2(a.net + net); a.freeQty += x.free; });
+  });
+  var inRange = {}; g.list.forEach(function(o){ if (o.status !== 'Cancelled' && (!from || o.date >= from) && (!to || o.date <= to)) inRange[o.oid] = 1; });
+  tabRows_(ss, TAB_ORDER_SCHEME, 14).forEach(function(r){ if (!inRange[String(r[0])]) return; var k = String(r[1]);
+    var a = byScheme[k] = byScheme[k] || { code:k, orders:{}, discount:0, freeQty:0 };
+    a.orders[String(r[0])] = 1; a.discount = RuleCore.round2(a.discount + Number(r[8]||0)); a.freeQty += Number(r[7]||0); });
+  var names = {}; c.schemes.forEach(function(s){ names[s.code] = s; });
+  return { ok:true, from:from||'', to:to||'', totals:tot, bySalesman:Object.keys(bySm).map(function(k){return bySm[k];}), byDistributor:Object.keys(byDist).map(function(k){return byDist[k];}),
+    bySchemes:Object.keys(byScheme).map(function(k){ var a = byScheme[k], s = names[k] || {}; return { code:k, name:s.name||'', orders:Object.keys(a.orders).length, discount:a.discount, freeQty:a.freeQty, budget:s.budget==null?null:s.budget }; }) };
+}
+
+// Distributor: what was sold to the retailers, discounts given, free goods earned / dispatched / still pending
+function distBenefits(distId, pin, from, to){
+  var v = verifyPin(distId, pin, 'dist'); if (!v || !v.ok) return { ok:false, error:(v && v.error) || 'Login failed' };
+  var ss = SpreadsheetApp.openById(SHEET_ID), g = ordersGrouped_(ss), st = schemeTotalsByOid_(ss), c = loadSchemeContext_();
+  var led = {}; tabRows_(ss, TAB_BENEFIT_LEDGER, 8).forEach(function(r){ var k = String(r[0]); (led[k] = led[k] || []).push(r); });
+  var sname = {}; c.schemes.forEach(function(s){ sname[s.code] = s.name; });
+  var orders = [], sum = { orders:0, gross:0, discount:0, net:0, earned:0, dispatched:0, pending:0 }, pendBy = {};
+  g.list.filter(function(o){ return o.distributor === distId && (!from || o.date >= from) && (!to || o.date <= to); }).reverse().slice(0, 400).forEach(function(o){
+    var x = st[o.oid] || {discount:0, free:0}, free = (led[o.oid] || []).map(function(r){
+      var p = c.products[String(r[2])];
+      return { scheme:String(r[1]), schemeName:sname[String(r[1])]||'', sku:String(r[2]), name:p?p.name:String(r[2]), earned:Number(r[3]), dispatched:Number(r[4]), pending:Number(r[5]), cancelled:Number(r[6]) }; });
+    var cancelled = o.status === 'Cancelled';
+    orders.push({ oid:o.oid, date:o.date, status:o.status, buyer:o.buyer, smName:o.smName, lines:o.lines, gross:o.gross, discount:x.discount, net:RuleCore.round2(o.gross - x.discount), free:free });
+    if (cancelled) return;
+    sum.orders++; sum.gross = RuleCore.round2(sum.gross + o.gross); sum.discount = RuleCore.round2(sum.discount + x.discount); sum.net = RuleCore.round2(sum.net + o.gross - x.discount);
+    free.forEach(function(f){ sum.earned += f.earned; sum.dispatched += f.dispatched; sum.pending += f.pending;
+      if (f.pending > 0) { var k = f.sku; pendBy[k] = pendBy[k] || { sku:k, name:f.name, pending:0 }; pendBy[k].pending += f.pending; } });
+  });
+  return { ok:true, distributor:{ id:v.id, name:v.name }, summary:sum, pendingBySku:Object.keys(pendBy).map(function(k){ return pendBy[k]; }), orders:orders };
+}
+
+// Distributor records a (possibly partial) dispatch of free goods. requestId makes a retry harmless.
+function dispatchBenefit(distId, pin, oid, scheme, sku, qty, requestId){
+  var v = verifyPin(distId, pin, 'dist'); if (!v || !v.ok) return { ok:false, error:(v && v.error) || 'Login failed' };
+  qty = Number(qty); if (!(qty > 0)) return { ok:false, error:'Quantity must be positive' };
+  if (!requestId) return { ok:false, error:'Missing request number' };
+  return lockedRun_(function(){
+    var ss = SpreadsheetApp.openById(SHEET_ID), g = ordersGrouped_(ss), o = g.map[oid];
+    if (!o || o.distributor !== distId) return { ok:false, error:'This order does not belong to your distributorship' };
+    if (o.status === 'Cancelled') return { ok:false, error:'Order is cancelled' };
+    var au = tabRows_(ss, TAB_SCHEME_AUDIT, 6), tag = 'req:' + requestId;
+    for (var a = Math.max(0, au.length - 500); a < au.length; a++) if (String(au[a][2]) === 'DISPATCH' && String(au[a][5]).indexOf(tag) === 0) return { ok:true, duplicate:true, message:'Already recorded' };
+    var lg = ss.getSheetByName(TAB_BENEFIT_LEDGER), rows = tabRows_(ss, TAB_BENEFIT_LEDGER, 8);
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i]; if (String(r[0]) !== oid || String(r[1]) !== scheme || String(r[2]) !== sku) continue;
+      var d = benefitDispatch({ earned:Number(r[3]), dispatched:Number(r[4]), cancelled:Number(r[6]) }, qty);
+      if (!d.ok) return { ok:false, error:d.reason };
+      lg.getRange(i+2, 5).setValue(d.row.dispatched); lg.getRange(i+2, 6).setValue(d.row.earned - d.row.dispatched - d.row.cancelled); lg.getRange(i+2, 8).setValue(new Date());
+      audit_(ss, scheme, 'DISPATCH', 'DIST:' + distId, oid + ' ' + sku, tag + ' qty:' + qty);
+      return { ok:true, oid:oid, sku:sku, dispatched:d.row.dispatched, pending:d.row.earned - d.row.dispatched - d.row.cancelled };
+    }
+    return { ok:false, error:'Free-goods entry not found' };
+  });
+}
+
+
+// Admin "test before approving": runs the real engine with ONE chosen scheme treated as Active. Nothing is saved.
+function schemeSimulate(pin, orderJson, code){
+  if (!adminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
+  var order = JSON.parse(orderJson), c = loadSchemeContext_(), found = false;
+  c.schemes.forEach(function(s){ if (s.code === code) { s.status = 'Active'; found = true; } });
+  if (!found) return { ok:false, error:'Scheme not found' };
+  var ss = SpreadsheetApp.openById(SHEET_ID), rows = [];
+  tabRows_(ss, TAB_ORDERS, 8).forEach(function(r){ rows.push({oid:r[0], date:d10_(r[1]), status:r[3], bid:r[6]}); });
+  c.orderCountInMonth = order.orderCountInMonth != null ? Number(order.orderCountInMonth) : countConfirmedOrdersInMonth(rows, order.bid, String(order.date).slice(0,7), order.oid);
+  var ev = evaluateSchemes(order, c); addRewardNames_(ev, c.products); ev.ok = true; ev.simulatedScheme = code;
+  return ev;
 }

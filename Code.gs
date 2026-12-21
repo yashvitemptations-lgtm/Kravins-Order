@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.22-dev3';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.22-dev4';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -89,6 +89,15 @@ function doPost(e) {
     if      (b.action === 'submitOrder')    r = saveOrder(b.order);
     else if (b.action === 'submitOrderV2')  r = submitOrderV2(b.order);      // DEV: scheme-aware submit
     else if (b.action === 'cancelOrderV2')  r = cancelOrderV2(b.orderId, b.reason, b.actor);
+    else if (b.action === 'schemeList')      r = schemeList(b.pin);
+    else if (b.action === 'schemeSimulate')  r = schemeSimulate(b.pin, b.order, b.code);
+    else if (b.action === 'schemeSave')      r = schemeSave(b.pin, b.actor, b.scheme);
+    else if (b.action === 'schemeSetStatus') r = schemeSetStatus(b.pin, b.actor, b.code, b.status);
+    else if (b.action === 'schemeDuplicate') r = schemeDuplicate(b.pin, b.actor, b.code);
+    else if (b.action === 'schemeAudit')     r = schemeAudit(b.pin, b.code);
+    else if (b.action === 'schemeReport')    r = schemeReport(b.pin, b.from, b.to);
+    else if (b.action === 'distBenefits')    r = distBenefits(b.distId, b.pin, b.from, b.to);
+    else if (b.action === 'dispatchBenefit') r = dispatchBenefit(b.distId, b.pin, b.oid, b.scheme, b.sku, b.qty, b.requestId);
     else if (b.action === 'addParty')       r = saveParty(b.party);
     else if (b.action === 'addProduct')     r = saveProduct(b.product);
     else if (b.action === 'addSalesman')    r = saveSalesman(b.salesman);
