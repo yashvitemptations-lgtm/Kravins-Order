@@ -68,3 +68,10 @@ NOT YET TESTED: sheet glue inside real Apps Script; concurrency/budget-ledger/du
 - DEV real-sheet tests: version check OK (sheetId 15xH6e = DEV); S1/S2/S3 previews match expected (400 off; 4 free; 14 free on 2nd order). One defect found (zero-benefit scheme listed as applied) -> fixed, retested.
 - DEV stress test PASSED on real Apps Script: 50 simultaneous requests; budget ledger total exactly 1000 (never overspent); 10 repeats of one requestId -> 1 row; 8 requests got "Busy" on first attempt and succeeded on retry with the same requestId; 0 unanswered after 2 retry rounds. Run took ~35 s for 50 concurrent requests => a script-wide lock serialises writers (throughput limit, see limitations).
 - NOT yet built/tested: writing Order_Scheme_Lines snapshot with order, benefit-ledger sheet writers, cancellation reversal, salesman/distributor UI, admin Scheme Management UI (Phase 3-4).
+
+## 14. Phase 3a results (22-Dec-2026) - server side, DEV
+- submitOrderV2 / cancelOrderV2 / getOrderSchemes added (old submitOrder untouched). 12 offline integration tests + 28 engine tests pass.
+- Bugs found by tests and fixed: (1) retry after failed save did not re-reserve budget; (2) existing saveOrder colours every row => ~20 s/order serialised; V2 uses batched writer (identical rows, tested).
+- DEV real-server order test PASSED: 8 simultaneous orders in 23 s (was 163 s), 0 busy, same order x5 saved once, 3 concurrent orders of one retailer => exactly 1 earns S3.
+- Open decision: reports show before-scheme or net value (both stored).
+- Next (Phase 3b): salesman cart preview + "scheme to be confirmed" banner + retry/offline queue; distributor paid/free/pending view; admin Scheme Management. Needs a DEV-hosted copy of pages (separate free repo/Pages or local file) so live pages stay untouched.
