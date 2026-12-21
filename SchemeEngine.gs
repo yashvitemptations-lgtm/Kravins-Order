@@ -155,6 +155,23 @@ var TradeScheme = {
         Object.keys(free).forEach(function(k){ res.freeLines.push(free[k]); });
         res.notes.push(sets.length + ' flavour-pair set(s); ' + b.perBox + ' free per paired box');
       }
+      else if (b.type === 'FREE_PER_N_UNITS') {
+        // Buy every N matched units (any flavour) -> X free. repeat:false = once per order.
+        var totalQ = matched.reduce(function(s2,i){ return s2 + i.qty; }, 0);
+        var times = Math.floor(totalQ / b.perUnits);
+        if (b.repeat === false) times = Math.min(times, 1);
+        var remaining = times * b.perUnits, free2 = {};
+        matched.forEach(function(i){
+          var use = Math.min(i.qty, remaining); if (use <= 0) return; remaining -= use;
+          var f2 = (ctx.products[i.code]||{}).flavour;
+          var sku = TradeScheme.rewardSkuFor(b, i.code, f2);
+          var kk = sku + '|' + f2;
+          free2[kk] = free2[kk] || { rewardSku: sku, flavour: f2, qty: 0, sourceBoxes: [], unitValue: b.rewardUnitValue || 0 };
+          free2[kk].qty += use / b.perUnits * b.free; free2[kk].sourceBoxes.push(i.code + ' x' + use);
+        });
+        Object.keys(free2).forEach(function(kk){ res.freeLines.push(free2[kk]); });
+        res.notes.push('Every ' + b.perUnits + ' units -> ' + b.free + ' free, applied ' + times + ' time(s)');
+      }
       else if (b.type === 'FREE_FIXED') {
         res.freeLines.push({ rewardSku: b.rewardSku, flavour: null, qty: b.qty, unitValue: b.rewardUnitValue || 0 });
         res.notes.push(b.qty + ' x ' + b.rewardSku + ' free');

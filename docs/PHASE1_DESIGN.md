@@ -60,3 +60,5 @@ OPEN: (1) RESOLVED: free pouch codes = Item Master SFG pouches: 16g KC{TM,CP,..}
 NOT YET TESTED: sheet glue inside real Apps Script; concurrency/budget-ledger/duplicate-request safety (needs ledger + LockService + tests on DEV deployment).
 
 ## 11. Decision 22-Dec-2026: free pouches are counted and dispatched in NOS (pieces) using the PSF codes above; Item Master UOM Kg applies to production only. Engine free quantity unit = Nos.
+
+## 12. Decisions 22-Dec-2026: S2 unequal boxes = ONE pair only (confirmed). Additional scheme type FREE_PER_N_UNITS added (buy every N boxes of any flavour -> X free, repeat or once per order), 21 tests.

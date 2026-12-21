@@ -85,4 +85,13 @@ T('Deterministic + does not mutate inputs; version in result',()=>{
  const r1=ev(o,c),r2=ev(o,c); assert.deepEqual(r1,r2); assert.equal(JSON.stringify(o)+JSON.stringify(c),a); assert.equal(r1.applied[0].version,1);});
 T('Unknown rule type fails loudly (no silent wrong discount)',()=>{
  const bad=Object.assign({},S1,{rule:{benefits:[{type:'NOPE'}]}}); assert.throws(()=>ev(mk([it('KCTM010250',1)]),base([bad])),/Unknown benefit/);});
+T('Extra scheme type: buy 2 boxes (any flavour) -> 2 free, repeats per 2 boxes',()=>{
+ const S4={code:'S4',name:'Buy 2 boxes',status:'Active',priority:40,version:1,scopes:[],rule:{conditions:{fact:'qty',match:{skuRegex:BOX},op:'>=',value:2},
+  benefits:[{type:'FREE_PER_N_UNITS',match:{skuRegex:BOX},perUnits:2,free:2,rewardBySourceRegex:[{skuRegex:'01B00[67]$',suffix:'01PSF4'}]}]}};
+ assert.equal(ev(mk([it('KCTM01B006',2)]),base([S4])).totals.freeQty,2);
+ assert.equal(ev(mk([it('KCTM01B006',1),it('KCCP01B006',1)]),base([S4])).totals.freeQty,2);   // any flavour
+ assert.equal(ev(mk([it('KCTM01B006',5)]),base([S4])).totals.freeQty,4);                      // 2 sets, remainder earns none
+ assert.equal(ev(mk([it('KCTM01B006',1)]),base([S4])).applied.length,0);
+ const once=JSON.parse(JSON.stringify(S4));once.rule.benefits[0].repeat=false;
+ assert.equal(ev(mk([it('KCTM01B006',6)]),base([once])).totals.freeQty,2);});
 console.log('\n'+n+' tests passed');
