@@ -386,9 +386,24 @@ function stressTestBudget(){
   var reqs = [], i;
   for (i = 0; i < 40; i++) reqs.push({ url: url + '?action=ledgerTest&scheme=TESTBUD&amount=50&budget=1000&request=U' + i, muteHttpExceptions: true });
   for (i = 0; i < 10; i++) reqs.push({ url: url + '?action=ledgerTest&scheme=TESTDUP&amount=50&budget=1000&request=SAME', muteHttpExceptions: true });
-  var resp = UrlFetchApp.fetchAll(reqs), ok = 0, rej = 0, dup = 0, err = 0;
-  resp.forEach(function(r){ try { var j = JSON.parse(r.getContentText()); if (j.action==='APPENDED') ok++; else if (j.action==='REJECT') rej++; else if (j.action==='DUPLICATE') dup++; else err++; } catch(e){ err++; } });
-  Logger.log('First response: HTTP ' + resp[0].getResponseCode() + ' ' + resp[0].getContentText().slice(0,150));
+  // Same behaviour as the real app: a failed/busy request is retried with the SAME request number until answered.
+  var pending = reqs.slice(), rounds = 0, ok = 0, rej = 0, dup = 0, errSamples = [], firstErrors = 0;
+  while (pending.length && rounds < 8) {
+    var resp = UrlFetchApp.fetchAll(pending), next = [];
+    resp.forEach(function(r, idx){
+      var j = null; try { j = JSON.parse(r.getContentText()); } catch(e) {}
+      if (j && j.action === 'APPENDED') ok++;
+      else if (j && j.action === 'REJECT') rej++;
+      else if (j && j.action === 'DUPLICATE') dup++;
+      else { next.push(pending[idx]); if (rounds === 0) firstErrors++;
+             if (errSamples.length < 3) errSamples.push('HTTP ' + r.getResponseCode() + ' ' + r.getContentText().slice(0,120).replace(/\s+/g,' ')); }
+    });
+    pending = next; rounds++;
+    if (pending.length) Utilities.sleep(1500);
+  }
+  var err = pending.length;
+  Logger.log('Round 1 failures (before retry): ' + firstErrors + '. Samples: ' + JSON.stringify(errSamples));
+  Logger.log('Retry rounds used: ' + rounds + '. Still unanswered after retries: ' + err);
   var rows = sh.getRange(2,1,Math.max(sh.getLastRow()-1,1),7).getValues();
   var bud = rows.filter(function(r){return r[2]==='TESTBUD';}).reduce(function(s,r){return s+Number(r[4]);},0);
   var dupRows = rows.filter(function(r){return r[2]==='TESTDUP';}).length;
