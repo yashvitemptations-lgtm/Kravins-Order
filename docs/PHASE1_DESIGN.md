@@ -58,3 +58,5 @@ Engine requirement: month-order-count condition (needs per-retailer confirmed-or
 Built on scheme-engine-dev (NOT in main, NOT in live): SchemeEngine.gs (RuleCore + TradeScheme + sheet glue), tests/scheme_engine.test.js (19 passing), Code.gs +3 lines (APP_VERSION, ?action=version, ?action=schemePreview). Engine is read-only; order saving is NOT changed.
 OPEN: (1) RESOLVED: free pouch codes = Item Master SFG pouches: 16g KC{TM,CP,..}01PSF2, 20g KCTM01PSF4 / KCCP01PSF4 (size follows the box). Note these are SFG items (UOM Kg in Item Master) - dispatch unit to be confirmed; (2) S2 unequal boxes rule still needs owner confirmation; (3) page-side version banner deferred to Phase 3.
 NOT YET TESTED: sheet glue inside real Apps Script; concurrency/budget-ledger/duplicate-request safety (needs ledger + LockService + tests on DEV deployment).
+
+## 11. Decision 22-Dec-2026: free pouches are counted and dispatched in NOS (pieces) using the PSF codes above; Item Master UOM Kg applies to production only. Engine free quantity unit = Nos.
