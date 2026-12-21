@@ -380,13 +380,15 @@ function reserveBudget(requestId, orderId, scheme, amount, budget, type){
 // DEV stress test. Run from the editor. Fires parallel requests against the deployed web app.
 // Proves: budget never overspent, same request never counted twice.
 function stressTestBudget(){
-  var url = ScriptApp.getService().getUrl();
+  // getService().getUrl() returns the private editor URL, which refuses these requests. Use the public DEV /exec URL.
+  var url = 'https://script.google.com/macros/s/AKfycbx-T8fM92q3ZevXZO46Y3syz4xGSy5TbjwF04p35dmgTdwE7araZxSbMkZA3s-26o0j/exec';
   var ss = SpreadsheetApp.openById(SHEET_ID), sh = ss.getSheetByName(TAB_BUDGET_LEDGER);
   var reqs = [], i;
   for (i = 0; i < 40; i++) reqs.push({ url: url + '?action=ledgerTest&scheme=TESTBUD&amount=50&budget=1000&request=U' + i, muteHttpExceptions: true });
   for (i = 0; i < 10; i++) reqs.push({ url: url + '?action=ledgerTest&scheme=TESTDUP&amount=50&budget=1000&request=SAME', muteHttpExceptions: true });
   var resp = UrlFetchApp.fetchAll(reqs), ok = 0, rej = 0, dup = 0, err = 0;
   resp.forEach(function(r){ try { var j = JSON.parse(r.getContentText()); if (j.action==='APPENDED') ok++; else if (j.action==='REJECT') rej++; else if (j.action==='DUPLICATE') dup++; else err++; } catch(e){ err++; } });
+  Logger.log('First response: HTTP ' + resp[0].getResponseCode() + ' ' + resp[0].getContentText().slice(0,150));
   var rows = sh.getRange(2,1,Math.max(sh.getLastRow()-1,1),7).getValues();
   var bud = rows.filter(function(r){return r[2]==='TESTBUD';}).reduce(function(s,r){return s+Number(r[4]);},0);
   var dupRows = rows.filter(function(r){return r[2]==='TESTDUP';}).length;
