@@ -1,0 +1,39 @@
+# Trade Scheme Engine – Phase 1 Design (for approval)
+Status: DRAFT – no production code changed. Branch: scheme-engine-dev
+
+## 1. Findings from inspection
+- Master_Products: header has 5 columns, data has 6 (Category missing in header). Some rows are shifted (P005, P006, P009, P016 have no category). Duplicate codes: KCCP010250, KCCP01B001. No MRP, GST %, pack or carton conversion exists. Pack size is only in product NAME (e.g. "50pc", "6 Display Box").
+  => Scheme engine must NOT guess units. A clean products table is a prerequisite (Phase 2 gate).
+- Dispatch_Details (header only, empty) and Audit_Log (Feb-2026 test rows) are NOT referenced by any current code. They are legacy tabs. Audit_Log can be reused; Dispatch_Details is order-level only (no quantity), so partial-dispatch needs new Scheme_Benefit_Ledger.
+- Orders: one row per item, 20 columns, price/total trusted from phone. Unchanged by this project.
+- Master_Distributors: ID, Name, Territory, GST, CreditLimit etc. Scope by distributor ID is possible now.
+- No version marker exists in Code.gs, admin.html, salesman.html, distributor.html.
+
+## 2. Version check (first deliverable)
+- Code.gs: const APP_VERSION='YYYY.MM.DD-n'; new read-only action ?action=version returns it.
+- Each HTML: const PAGE_VERSION=...; on load compares with server; shows a small red banner "Software update pending" if they differ. Never blocks use.
+
+## 3. New sheets (dev first; live only after approval)
+- Schemes: SchemeCode, Name, Type, Status, Priority, StartDate, EndDate, Budget, Version, CreatedBy, ApprovedBy, UpdatedAt
+- Scheme_Rules: SchemeCode, Version, RuleJSON (conditions AND/OR, slabs, benefits)
+- Scheme_Scope: SchemeCode, ScopeType (Distributor/Salesman/Retailer/SKU), ScopeValue, Include/Exclude
+- Scheme_Audit: Time, SchemeCode, Action, Actor, Before, After
+- Order_Scheme_Lines: OrderID, SchemeCode, Version, QualifyingSKU, QualQty, RewardSKU, FreeQty, DiscountAmt, SlabHit, NextSlab, Basis, Provisional(Y/N), ConfirmedAt, Explanation
+- Scheme_Benefit_Ledger: OrderID, SchemeCode, RewardSKU, Earned, Dispatched, Pending, CancelledApproved, UpdatedAt
+- Scheme_Budget_Ledger: EntryID(unique), RequestID(unique), SchemeCode, Type(RESERVE/CONFIRM/RELEASE), Amount/Qty, OrderID, Time
+Existing tabs are not edited.
+
+## 4. Scope for first release
+Distributor and salesman scope only. Territory/region fields reserved but disabled.
+
+## 5. Example schemes (plain language)
+1. Buy 10 Display Boxes, get 1 free (same SKU).
+2. Slab: 10-19 boxes 2% off; 20+ boxes 4% off (incremental or retrospective, chosen per scheme).
+3. Buy Crazy Poms Jar x5, get 1 Tams Jar free (different reward SKU).
+4. Order value over 20,000 gets 1% off whole order.
+
+## 6. Offline orders
+Phone shows "Scheme to be confirmed" (provisional). Server recalculates on sync, stores final in Order_Scheme_Lines, highlights any difference. Orders carry a unique client request ID so retries never duplicate. Order shows "submitted" only after server confirmation.
+
+## 7. Phase 1 acceptance tests
+A1 version action returns value on DEV. A2 mismatch banner appears when versions differ. A3 products clean-up list approved by owner. A4 sheet layouts approved. A5 live app unchanged (main == 52e5ebb).
