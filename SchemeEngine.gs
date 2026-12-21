@@ -306,7 +306,7 @@ function loadSchemeContext_(){
     return {code:r[0],name:r[1],type:r[2],status:r[3],priority:Number(r[4])||999,start:fmt(r[5]),end:fmt(r[6]),
             budget:r[7]===''?null:Number(r[7]),version:r[8],exclusiveGroup:r[9]||null,scopes:scopes[r[0]]||[],rule:rules[r[0]+'|'+r[8]]||{}};});
   var products = {};
-  g(TAB_PRODUCTS).forEach(function(r){ if(r[0]) products[r[0]] = {flavour:r[6]||'',group:r[2]||'',price:Number(r[3])||0}; });
+  g(TAB_PRODUCTS).forEach(function(r){ if(r[0]) products[r[0]] = {name:r[1]||'',flavour:r[6]||'',group:r[2]||'',price:Number(r[3])||0}; });
   return {schemes:schemes, products:products};
 }
 
@@ -465,6 +465,7 @@ function deleteRowsByOid_(ss, name, oid){
   var sh = ss.getSheetByName(name); if (!sh) return;
   for (var r = sh.getLastRow(); r >= 2; r--) if (String(sh.getRange(r,1).getValue()) === oid) sh.deleteRow(r);
 }
+function appendMany_(sh, rows){ if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows); }
 function budgetRowsMapped_(ss){
   return tabRows_(ss, TAB_BUDGET_LEDGER, 7).map(function(r){
     return { requestId: String(r[1]), scheme: String(r[2]), type: String(r[3]), amount: Number(r[4]), orderId: String(r[5]) }; });
@@ -493,7 +494,7 @@ function submitOrderV2(order){
       var it = order.items[i], p = c.products[it.code];
       if (!p) return { ok: false, error: 'Unknown product code: ' + it.code };
       if (!(it.qty > 0)) return { ok: false, error: 'Invalid quantity for ' + it.code };
-      items.push({ code: it.code, name: it.name || '', qty: Number(it.qty), price: p.price, total: RuleCore.round2(p.price * it.qty), comm: it.comm || 0, commAmt: it.commAmt || 0 });
+      items.push({ code: it.code, name: p.name || it.name || '', qty: Number(it.qty), price: p.price, total: RuleCore.round2(p.price * it.qty), comm: it.comm || 0, commAmt: it.commAmt || 0 });
     }
     if (!items.length) return { ok: false, error: 'No items' };
     var today = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd');
@@ -516,9 +517,8 @@ function submitOrderV2(order){
       });
       // 5) snapshot + benefit ledger, 6) order rows LAST (commit marker)
       var now = new Date().toISOString(), sr = snapshotRows(oid, ev, now);
-      sr.snap.forEach(function(r){ ss.getSheetByName(TAB_ORDER_SCHEME).appendRow(r); });
-      sr.ledger.forEach(function(r){ ss.getSheetByName(TAB_BENEFIT_LEDGER).appendRow(r); });
-      var saved = saveOrder({ oid: oid, smId: order.smId, smName: order.smName, bid: order.bid, bname: order.bname, bphone: order.bphone,
+      appendMany_(ss.getSheetByName(TAB_ORDER_SCHEME), sr.snap); appendMany_(ss.getSheetByName(TAB_BENEFIT_LEDGER), sr.ledger);
+      var saved = saveOrderFast_({ oid: oid, smId: order.smId, smName: order.smName, bid: order.bid, bname: order.bname, bphone: order.bphone,
         baddress: order.baddress, items: items, notes: order.notes, photoUrl: order.photoUrl, distributor: order.distributor });
       if (!saved || !saved.ok) throw new Error('ORDER_SAVE_FAILED');
       SpreadsheetApp.flush();
@@ -531,6 +531,20 @@ function submitOrderV2(order){
     return { ok: true, duplicate: false, oid: oid, confirmed: true, schemes: ev, differences: diffs,
              message: diffs.length ? 'Scheme result changed after server confirmation' : 'Order saved and schemes confirmed' };
   } finally { lock.releaseLock(); }
+}
+
+// Same rows as saveOrder() (same columns), but written in ONE call and without colorRows(), which touches every
+// existing row (slow: measured ~20 s per order on DEV with ~160 rows). Colouring is cosmetic only.
+function saveOrderFast_(order){
+  var ss = SpreadsheetApp.openById(SHEET_ID), sheet = makeSheet(ss, TAB_ORDERS, HDR_ORDERS), now = new Date();
+  var d = Utilities.formatDate(now, 'Asia/Kolkata', 'yyyy-MM-dd'), t = Utilities.formatDate(now, 'Asia/Kolkata', 'HH:mm:ss');
+  var rows = (order.items || []).map(function(it){
+    return [order.oid, d, t, 'Pending', String(order.smId||'').trim(), String(order.smName||'').trim(),
+      order.bid, order.bname, order.bphone || '', order.baddress || '', it.code, it.name, it.qty, it.price, it.total,
+      it.comm || 0, it.commAmt || 0, order.notes || '', order.photoUrl || '', order.distributor || ''];
+  });
+  if (rows.length) sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, HDR_ORDERS.length).setValues(rows);
+  return { ok: true, oid: order.oid };
 }
 
 // Cancel: existing cancelOrder + give back budget + cancel pending free goods (needs named actor)
@@ -570,6 +584,7 @@ function stressTestOrders(){
   var boxes = [{ code: 'KCTM01B006', qty: 1 }, { code: 'KCCP01B006', qty: 1 }];
   function mk(oid, bid){ return { oid: oid, smId: 'SMABD1', smName: 'Stress', distributor: 'D001', bid: bid, bname: 'Stress Retailer', items: boxes }; }
   function req(order){ return { url: url, method: 'post', contentType: 'text/plain', payload: JSON.stringify({ action: 'submitOrderV2', order: order }), muteHttpExceptions: true }; }
+  var t0 = new Date().getTime();
   var stamp = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'HHmmss');
   var A = 'STRESS-A' + stamp, B = 'STRESS-B' + stamp, C = 'STRESS-C' + stamp, D = 'STRESS-D' + stamp;
   var sent = [req(mk(A,'STRESSR1')), req(mk(A,'STRESSR1')), req(mk(A,'STRESSR1')), req(mk(A,'STRESSR1')), req(mk(A,'STRESSR1')),
@@ -587,6 +602,7 @@ function stressTestOrders(){
   var s3 = {}; tabRows_(ss, TAB_ORDER_SCHEME, 14).forEach(function(r){ if (r[1] === 'S3' && String(r[0]).indexOf('STRESS-') === 0) s3[r[0]] = 1; });
   var s3Orders = Object.keys(s3).filter(function(o){ return o === B || o === C || o === D; }).length;
   var dupAnswers = [0,1,2,3,4].filter(function(i){ return results[i] && results[i].duplicate; }).length;
+  Logger.log('Total time for 8 orders: ' + Math.round((new Date().getTime() - t0) / 1000) + ' s');
   Logger.log('Round-1 failures (busy): ' + firstFail + ', retry rounds: ' + rounds + ', unanswered: ' + pending.length);
   Logger.log('Same order x5 -> order lines saved: ' + aLines + ' (must be 2), answered "duplicate": ' + dupAnswers + ' (must be 4)');
   Logger.log('3 simultaneous orders, one retailer -> orders earning 2nd-order bonus: ' + s3Orders + ' (must be exactly 1)');

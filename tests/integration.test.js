@@ -9,7 +9,7 @@ function mkEnv(){
     getRange:(r,c,nr=1,nc=1)=>{const rg={
       getValues:()=>{const o=[];for(let i=0;i<nr;i++){const row=[];for(let j=0;j<nc;j++){const v=(d[r-1+i]||[])[c-1+j];row.push(v===undefined?'':v);}o.push(row);}return o;},
       getValue:()=>{const v=(d[r-1]||[])[c-1];return v===undefined?'':v;},
-      setValues:v=>{v.forEach((row,i)=>{d[r-1+i]=d[r-1+i]||[];row.forEach((x,j)=>{d[r-1+i][c-1+j]=x;});});return rg;},
+      setValues:v=>{ if(name==='Orders'&&failNextOrderAppend&&r>1){failNextOrderAppend=false;throw new Error('simulated Google failure');} v.forEach((row,i)=>{d[r-1+i]=d[r-1+i]||[];row.forEach((x,j)=>{d[r-1+i][c-1+j]=x;});});return rg;},
       setValue:x=>{d[r-1]=d[r-1]||[];d[r-1][c-1]=x;return rg;},
       setBackground:()=>rg,setFontColor:()=>rg,setFontWeight:()=>rg};return rg;}};
     return sh;};
@@ -31,7 +31,7 @@ function mkEnv(){
    ['KCTM01B006','Box Tams','Box',416.67,0,'Yes','Tams'],['KCCP01B006','Box CP','Box',416.67,0,'Yes','Crazy Poms']].forEach(r=>sheets['Master_Products'].d.push(r));
   X.setupSchemeSheets();
   const sc=sheets['Schemes'].d;for(let i=1;i<sc.length;i++)sc[i][3]='Active';
-  return {X,sheets,failOrderOnce:()=>{failNextOrderAppend=true;}};
+  return {X,ctx,sheets,failOrderOnce:()=>{failNextOrderAppend=true;}};
 }
 const O=(oid,items,extra={})=>Object.assign({oid,smId:'SMABD1',smName:'Vikas',distributor:'D001',bid:'R1',bname:'Retailer 1',items},extra);
 const it=(code,qty,price=1)=>({code,qty,price});
@@ -87,4 +87,10 @@ T('Snapshot keeps scheme version and explanation (historical calc preserved afte
  const g=e.X.getOrderSchemes('H1');assert.equal(g.lines[0][8],400);assert.equal(g.lines[0][2],1);assert.match(g.lines[0][12],/Rs40/);});
 T('Lock is released after every call (no deadlock after failure)',()=>{
  const e=mkEnv();e.failOrderOnce();e.X.submitOrderV2(O('L1',[it('KCTM010250',1)]));assert.equal(e.X.submitOrderV2(O('L2',[it('KCTM010250',1)])).ok,true);});
+T('Fast writer produces exactly the same Orders rows as the existing saveOrder',()=>{
+ const a=mkEnv(),b=mkEnv();const items=[{code:'KCTM010250',name:'250g Tams',qty:2,price:208.33,total:416.66,comm:0,commAmt:0}];
+ const base={oid:'Z1',smId:'SMABD1',smName:'V',bid:'R1',bname:'B',bphone:'1',baddress:'a',items,notes:'n',photoUrl:'',distributor:'D001'};
+ a.X.submitOrderV2(Object.assign({},base,{items:[{code:'KCTM010250',qty:2}]}));
+ vm.runInContext('saveOrder(%s)'.replace('%s',JSON.stringify(base)),b.ctx);
+ assert.deepEqual(a.sheets['Orders'].d[1],b.sheets['Orders'].d[1]);});
 console.log('\n'+n+' integration tests passed');
