@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.22-dev1';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.22-dev2';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -73,6 +73,7 @@ function doGet(e) {
     else if (p.action === 'visitStats')         r = getVisitStats(p.smId);
     else if (p.action === 'version')            r = {ok:true, version:APP_VERSION, sheetId:SHEET_ID.slice(0,6)+'...', engine:(typeof SCHEME_ENGINE_VERSION!=='undefined'?SCHEME_ENGINE_VERSION:'none')};
     else if (p.action === 'schemePreview')      r = schemePreview(p.order);
+    else if (p.action === 'ledgerTest')         r = reserveBudget(p.request, 'TEST', p.scheme, Number(p.amount), Number(p.budget), 'RESERVE');   // DEV stress test only
     else r = {ok:false, error:'Unknown action'};
   } catch(e) {
     r = {ok:false, error:e.toString()};

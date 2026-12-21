@@ -319,3 +319,84 @@ function schemePreview(orderJson){
   c.orderCountInMonth = countConfirmedOrdersInMonth(rows, order.bid, String(order.date).slice(0,7), order.oid);
   return evaluateSchemes(order, c);
 }
+
+// ───────────── Part D: Ledgers (budget reservation + free-goods tracking) ─────
+// Rules are PURE functions (tested offline). Sheet access + LockService wrap them (tested on DEV by stressTestBudget).
+
+// Budget ledger rows: {entryId, requestId, scheme, type:'RESERVE'|'RELEASE', amount, orderId}
+// used = sum(RESERVE) - sum(RELEASE). RequestId makes every call idempotent.
+function budgetDecide(rows, req){
+  var dupe = rows.filter(function(r){ return r.requestId === req.requestId && r.scheme === req.scheme; });
+  if (req.type === 'RESERVE') {
+    if (dupe.some(function(r){ return r.type === 'RESERVE'; })) return { action: 'DUPLICATE', reason: 'Request already processed' };
+    var used = rows.filter(function(r){ return r.scheme === req.scheme; }).reduce(function(s,r){
+      return s + (r.type === 'RESERVE' ? r.amount : -r.amount); }, 0);
+    used = RuleCore.round2(used);
+    if (req.budget != null && RuleCore.round2(used + req.amount) > req.budget)
+      return { action: 'REJECT', reason: 'Budget exhausted (used ' + used + ', needs ' + req.amount + ', budget ' + req.budget + ')', used: used };
+    return { action: 'APPEND', row: { requestId: req.requestId, scheme: req.scheme, type: 'RESERVE', amount: req.amount, orderId: req.orderId }, used: used };
+  }
+  if (req.type === 'RELEASE') {
+    var res = dupe.filter(function(r){ return r.type === 'RESERVE'; })[0];
+    if (!res) return { action: 'REJECT', reason: 'Nothing reserved for this request' };
+    if (dupe.some(function(r){ return r.type === 'RELEASE'; })) return { action: 'DUPLICATE', reason: 'Already released' };
+    return { action: 'APPEND', row: { requestId: req.requestId, scheme: req.scheme, type: 'RELEASE', amount: res.amount, orderId: res.orderId } };
+  }
+  throw new Error('Unknown ledger type ' + req.type);
+}
+
+// Free-goods ledger row per (order, scheme, sku): {earned, dispatched, cancelled}. pending = earned - dispatched - cancelled
+function benefitPending(r){ return r.earned - r.dispatched - r.cancelled; }
+function benefitDispatch(r, qty){
+  if (qty <= 0) return { ok: false, reason: 'Quantity must be positive' };
+  if (qty > benefitPending(r)) return { ok: false, reason: 'Cannot dispatch ' + qty + ': only ' + benefitPending(r) + ' pending' };
+  return { ok: true, row: { earned: r.earned, dispatched: r.dispatched + qty, cancelled: r.cancelled } };
+}
+// Earned benefit never disappears on a shortage; it can only be cancelled with a named approver.
+function benefitCancel(r, qty, approver){
+  if (!approver) return { ok: false, reason: 'Authorised approver required to cancel earned benefit' };
+  if (qty <= 0 || qty > benefitPending(r)) return { ok: false, reason: 'Invalid cancel quantity (pending ' + benefitPending(r) + ')' };
+  return { ok: true, row: { earned: r.earned, dispatched: r.dispatched, cancelled: r.cancelled + qty } };
+}
+
+// ---- Apps Script wrapper (script lock => one writer at a time) ----
+function reserveBudget(requestId, orderId, scheme, amount, budget, type){
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) return { ok: false, reason: 'Busy - retry with the same requestId' };   // safe: retry is idempotent
+  try {
+    var ss = SpreadsheetApp.openById(SHEET_ID), sh = ss.getSheetByName(TAB_BUDGET_LEDGER);
+    var data = sh.getLastRow() > 1 ? sh.getRange(2,1,sh.getLastRow()-1,7).getValues() : [];
+    var rows = data.map(function(r){ return { requestId: String(r[1]), scheme: String(r[2]), type: String(r[3]), amount: Number(r[4]), orderId: String(r[5]) }; });
+    var d = budgetDecide(rows, { requestId: requestId, orderId: orderId, scheme: scheme, amount: amount, budget: budget, type: type || 'RESERVE' });
+    if (d.action === 'APPEND') {
+      sh.appendRow([Utilities.getUuid(), d.row.requestId, d.row.scheme, d.row.type, d.row.amount, d.row.orderId, new Date()]);
+      SpreadsheetApp.flush();                                   // commit BEFORE releasing the lock
+      return { ok: true, action: 'APPENDED' };
+    }
+    return { ok: d.action === 'DUPLICATE', action: d.action, reason: d.reason };
+  } finally { lock.releaseLock(); }
+}
+
+// DEV stress test. Run from the editor. Fires parallel requests against the deployed web app.
+// Proves: budget never overspent, same request never counted twice.
+function stressTestBudget(){
+  var url = ScriptApp.getService().getUrl();
+  var ss = SpreadsheetApp.openById(SHEET_ID), sh = ss.getSheetByName(TAB_BUDGET_LEDGER);
+  var reqs = [], i;
+  for (i = 0; i < 40; i++) reqs.push({ url: url + '?action=ledgerTest&scheme=TESTBUD&amount=50&budget=1000&request=U' + i, muteHttpExceptions: true });
+  for (i = 0; i < 10; i++) reqs.push({ url: url + '?action=ledgerTest&scheme=TESTDUP&amount=50&budget=1000&request=SAME', muteHttpExceptions: true });
+  var resp = UrlFetchApp.fetchAll(reqs), ok = 0, rej = 0, dup = 0, err = 0;
+  resp.forEach(function(r){ try { var j = JSON.parse(r.getContentText()); if (j.action==='APPENDED') ok++; else if (j.action==='REJECT') rej++; else if (j.action==='DUPLICATE') dup++; else err++; } catch(e){ err++; } });
+  var rows = sh.getRange(2,1,Math.max(sh.getLastRow()-1,1),7).getValues();
+  var bud = rows.filter(function(r){return r[2]==='TESTBUD';}).reduce(function(s,r){return s+Number(r[4]);},0);
+  var dupRows = rows.filter(function(r){return r[2]==='TESTDUP';}).length;
+  var pass = (bud === 1000 && dupRows === 1 && err === 0);
+  Logger.log('40 parallel reserve x50 vs budget 1000 -> appended=' + ok + ' rejected=' + rej + ' ledgerTotal=' + bud + ' (must be 1000)');
+  Logger.log('10 parallel SAME requestId -> ledger rows=' + dupRows + ' (must be 1) errors=' + err);
+  Logger.log(pass ? 'STRESS TEST PASSED' : 'STRESS TEST FAILED');
+  return pass;
+}
+function cleanupStressTest(){
+  var sh = SpreadsheetApp.openById(SHEET_ID).getSheetByName(TAB_BUDGET_LEDGER);
+  for (var r = sh.getLastRow(); r >= 2; r--) { var c = sh.getRange(r,3).getValue(); if (c==='TESTBUD'||c==='TESTDUP') sh.deleteRow(r); }
+}

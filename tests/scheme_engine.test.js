@@ -1,6 +1,6 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const ctxv=vm.createContext({console});vm.runInContext(fs.readFileSync(__dirname+'/../SchemeEngine.gs','utf8')+
- ';this.E={evaluateSchemes,countConfirmedOrdersInMonth,RuleCore,TradeScheme};',ctxv);
+ ';this.E={evaluateSchemes,countConfirmedOrdersInMonth,RuleCore,TradeScheme,budgetDecide,benefitDispatch,benefitCancel,benefitPending};',ctxv);
 const {evaluateSchemes:ev,countConfirmedOrdersInMonth:cnt,RuleCore}=ctxv.E;
 const P={KCTM01B006:{flavour:'Tams',group:'20g Box',price:416.67},KCCP01B006:{flavour:'Crazy Poms',group:'20g Box',price:416.67},
  KCTM010250:{flavour:'Tams',price:208.33},KCCP010250:{flavour:'Crazy Poms',price:208.33},
@@ -97,4 +97,28 @@ T('Extra scheme type: buy 2 boxes (any flavour) -> 2 free, repeats per 2 boxes',
 T('Scheme with nothing to give is skipped, not listed as applied (live DEV test finding)',()=>{
  const r=ev(mk([it('KCTM01B006',1),it('KCCP01B006',1)]),base([S1,S2]));
  assert.deepEqual(r.applied.map(a=>a.scheme),['S2']); assert.equal(r.skipped[0].reason,'No qualifying products in order');});
+const {budgetDecide:bd,benefitDispatch:bdsp,benefitCancel:bcan}=ctxv.E;
+// simulate the serialized lock: each call sees the rows written by the previous one
+const run=(rows,req)=>{const d=bd(rows,req);if(d.action==='APPEND')rows.push(d.row);return d;};
+T('Ledger: same requestId retried 5x => counted once',()=>{const rows=[];const r=[1,2,3,4,5].map(()=>run(rows,{requestId:'R1',scheme:'S',type:'RESERVE',amount:100,budget:500,orderId:'O'}));
+ assert.equal(rows.length,1);assert.deepEqual(r.map(x=>x.action),['APPEND','DUPLICATE','DUPLICATE','DUPLICATE','DUPLICATE']);});
+T('Ledger: 40 different requests x50 vs budget 1000 => exactly 20 accepted, total 1000',()=>{const rows=[];let ok=0;
+ for(let i=0;i<40;i++){if(run(rows,{requestId:'U'+i,scheme:'S',type:'RESERVE',amount:50,budget:1000,orderId:'O'+i}).action==='APPEND')ok++;}
+ assert.equal(ok,20);assert.equal(rows.reduce((s,r)=>s+r.amount,0),1000);});
+T('Ledger: release frees budget exactly once (idempotent), reserve cannot be released twice',()=>{const rows=[];
+ run(rows,{requestId:'A',scheme:'S',type:'RESERVE',amount:600,budget:1000,orderId:'O1'});
+ assert.equal(run(rows,{requestId:'B',scheme:'S',type:'RESERVE',amount:600,budget:1000,orderId:'O2'}).action,'REJECT');
+ assert.equal(run(rows,{requestId:'A',scheme:'S',type:'RELEASE'}).action,'APPEND');
+ assert.equal(run(rows,{requestId:'A',scheme:'S',type:'RELEASE'}).action,'DUPLICATE');
+ assert.equal(run(rows,{requestId:'B',scheme:'S',type:'RESERVE',amount:600,budget:1000,orderId:'O2'}).action,'APPEND');
+ assert.equal(run(rows,{requestId:'Z',scheme:'S',type:'RELEASE'}).action,'REJECT');});
+T('Ledger: failed order => release restores budget; budget never negative',()=>{const rows=[];
+ run(rows,{requestId:'X',scheme:'S',type:'RESERVE',amount:1000,budget:1000,orderId:'O'});run(rows,{requestId:'X',scheme:'S',type:'RELEASE'});
+ const used=rows.reduce((s,r)=>s+(r.type==='RESERVE'?r.amount:-r.amount),0);assert.equal(used,0);});
+T('Free goods: partial dispatch keeps the rest pending (benefit never disappears)',()=>{
+ let r={earned:10,dispatched:0,cancelled:0};r=bdsp(r,6).row;assert.equal(ctxv.E.benefitPending(r),4);
+ assert.equal(bdsp(r,5).ok,false);r=bdsp(r,4).row;assert.equal(ctxv.E.benefitPending(r),0);assert.equal(bdsp(r,1).ok,false);});
+T('Free goods: cancel needs approver and cannot exceed pending',()=>{
+ const r={earned:10,dispatched:6,cancelled:0};assert.equal(bcan(r,2,'').ok,false);assert.equal(bcan(r,5,'Owner').ok,false);
+ const c=bcan(r,4,'Owner');assert.equal(c.ok,true);assert.equal(ctxv.E.benefitPending(c.row),0);});
 console.log('\n'+n+' tests passed');
