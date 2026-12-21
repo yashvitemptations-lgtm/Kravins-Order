@@ -328,7 +328,9 @@ function schemePreview(orderJson){
 function budgetDecide(rows, req){
   var dupe = rows.filter(function(r){ return r.requestId === req.requestId && r.scheme === req.scheme; });
   if (req.type === 'RESERVE') {
-    if (dupe.some(function(r){ return r.type === 'RESERVE'; })) return { action: 'DUPLICATE', reason: 'Request already processed' };
+    // active = reserved and not yet released. A released request may be reserved again (retry after a failed attempt).
+    var nRes = dupe.filter(function(r){ return r.type === 'RESERVE'; }).length, nRel = dupe.filter(function(r){ return r.type === 'RELEASE'; }).length;
+    if (nRes > nRel) return { action: 'DUPLICATE', reason: 'Request already processed' };
     var used = rows.filter(function(r){ return r.scheme === req.scheme; }).reduce(function(s,r){
       return s + (r.type === 'RESERVE' ? r.amount : -r.amount); }, 0);
     used = RuleCore.round2(used);
@@ -337,9 +339,10 @@ function budgetDecide(rows, req){
     return { action: 'APPEND', row: { requestId: req.requestId, scheme: req.scheme, type: 'RESERVE', amount: req.amount, orderId: req.orderId }, used: used };
   }
   if (req.type === 'RELEASE') {
-    var res = dupe.filter(function(r){ return r.type === 'RESERVE'; })[0];
+    var reserves = dupe.filter(function(r){ return r.type === 'RESERVE'; }), releases = dupe.filter(function(r){ return r.type === 'RELEASE'; });
+    var res = reserves[reserves.length - 1];
     if (!res) return { action: 'REJECT', reason: 'Nothing reserved for this request' };
-    if (dupe.some(function(r){ return r.type === 'RELEASE'; })) return { action: 'DUPLICATE', reason: 'Already released' };
+    if (releases.length >= reserves.length) return { action: 'DUPLICATE', reason: 'Already released' };
     return { action: 'APPEND', row: { requestId: req.requestId, scheme: req.scheme, type: 'RELEASE', amount: res.amount, orderId: res.orderId } };
   }
   throw new Error('Unknown ledger type ' + req.type);
@@ -416,4 +419,186 @@ function stressTestBudget(){
 function cleanupStressTest(){
   var sh = SpreadsheetApp.openById(SHEET_ID).getSheetByName(TAB_BUDGET_LEDGER);
   for (var r = sh.getLastRow(); r >= 2; r--) { var c = sh.getRange(r,3).getValue(); if (c==='TESTBUD'||c==='TESTDUP') sh.deleteRow(r); }
+}
+
+// ───────────── Part E: Order submission with schemes (V2, DEV) ───────────────
+// Old action 'submitOrder' is UNCHANGED. 'submitOrderV2' is separate and only used by DEV/new pages.
+// Commit marker = the Orders rows are written LAST. A retry with the same oid never double-counts.
+
+// PURE: compare the phone's provisional result with the server's final result. Never hides a change.
+function compareProvisional(prov, finalEv){
+  var out = [], fin = {}, pv = {};
+  finalEv.applied.forEach(function(a){ var f = 0; a.freeLines.forEach(function(l){ f += l.qty; }); fin[a.scheme] = { d: a.totalDiscount, f: f }; });
+  ((prov && prov.applied) || []).forEach(function(a){ pv[a.scheme] = { d: Number(a.totalDiscount)||0, f: Number(a.freeQty)||0 }; });
+  var codes = {}; Object.keys(fin).concat(Object.keys(pv)).forEach(function(c){ codes[c] = 1; });
+  Object.keys(codes).forEach(function(c){
+    var a = pv[c], b = fin[c];
+    if (a && !b) out.push({ scheme: c, status: 'REMOVED', provisionalDiscount: a.d, provisionalFree: a.f, finalDiscount: 0, finalFree: 0 });
+    else if (!a && b) out.push({ scheme: c, status: 'ADDED', provisionalDiscount: 0, provisionalFree: 0, finalDiscount: b.d, finalFree: b.f });
+    else if (a.d !== b.d || a.f !== b.f) out.push({ scheme: c, status: 'CHANGED', provisionalDiscount: a.d, provisionalFree: a.f, finalDiscount: b.d, finalFree: b.f });
+  });
+  return out;
+}
+
+// PURE: rows for Order_Scheme_Lines / Scheme_Benefit_Ledger from an evaluation
+function snapshotRows(oid, ev, nowIso){
+  var snap = [], ledger = [];
+  ev.applied.forEach(function(a){
+    var slab = a.slab && a.slab.reached ? (a.slab.reached.pct + '%') : '';
+    var next = a.slab && a.slab.next ? ('at ' + a.slab.next.from + ' -> ' + a.slab.next.pct + '%') : '';
+    a.freeLines.forEach(function(l){
+      snap.push([oid, a.scheme, a.version, 'N', (l.sourceBoxes||[]).join(', '), '', l.rewardSku, l.qty, 0, '', slab, next, a.explanation, nowIso]);
+      ledger.push([oid, a.scheme, l.rewardSku, l.qty, 0, l.qty, 0, nowIso]);
+    });
+    a.discountLines.forEach(function(d){
+      snap.push([oid, a.scheme, a.version, 'N', d.code || '', d.qty == null ? '' : d.qty, '', 0, d.amount, d.basis, slab, next, a.explanation, nowIso]);
+    });
+  });
+  return { snap: snap, ledger: ledger };
+}
+
+function tabRows_(ss, name, ncols){
+  var sh = ss.getSheetByName(name);
+  return sh && sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, ncols).getValues() : [];
+}
+function deleteRowsByOid_(ss, name, oid){
+  var sh = ss.getSheetByName(name); if (!sh) return;
+  for (var r = sh.getLastRow(); r >= 2; r--) if (String(sh.getRange(r,1).getValue()) === oid) sh.deleteRow(r);
+}
+function budgetRowsMapped_(ss){
+  return tabRows_(ss, TAB_BUDGET_LEDGER, 7).map(function(r){
+    return { requestId: String(r[1]), scheme: String(r[2]), type: String(r[3]), amount: Number(r[4]), orderId: String(r[5]) }; });
+}
+function appendBudget_(sh, row){ sh.appendRow([Utilities.getUuid(), row.requestId, row.scheme, row.type, row.amount, row.orderId, new Date()]); }
+
+function submitOrderV2(order){
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) return { ok: false, retry: true, reason: 'Busy - retry with the same order number' };
+  try {
+    var ss = SpreadsheetApp.openById(SHEET_ID), oid = String(order.oid || '');
+    if (!oid) return { ok: false, error: 'Missing order number' };
+    // 1) idempotency: order already committed?
+    var orders = tabRows_(ss, TAB_ORDERS, 8);
+    if (orders.some(function(r){ return String(r[0]) === oid; }))
+      return { ok: true, duplicate: true, oid: oid, message: 'Order already received - nothing changed' };
+    // 2) clean any half-finished earlier attempt of this same order
+    var budSh = ss.getSheetByName(TAB_BUDGET_LEDGER), bud = budgetRowsMapped_(ss);
+    bud.filter(function(r){ return r.type === 'RESERVE' && r.requestId.indexOf(oid + '|') === 0; }).forEach(function(r){
+      var d = budgetDecide(budgetRowsMapped_(ss), { requestId: r.requestId, scheme: r.scheme, type: 'RELEASE' });
+      if (d.action === 'APPEND') appendBudget_(budSh, d.row); });
+    deleteRowsByOid_(ss, TAB_ORDER_SCHEME, oid); deleteRowsByOid_(ss, TAB_BENEFIT_LEDGER, oid);
+    // 3) server-side truth: prices come from the product master, not the phone
+    var c = loadSchemeContext_(), items = [];
+    for (var i = 0; i < (order.items || []).length; i++) {
+      var it = order.items[i], p = c.products[it.code];
+      if (!p) return { ok: false, error: 'Unknown product code: ' + it.code };
+      if (!(it.qty > 0)) return { ok: false, error: 'Invalid quantity for ' + it.code };
+      items.push({ code: it.code, name: it.name || '', qty: Number(it.qty), price: p.price, total: RuleCore.round2(p.price * it.qty), comm: it.comm || 0, commAmt: it.commAmt || 0 });
+    }
+    if (!items.length) return { ok: false, error: 'No items' };
+    var today = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd');
+    var eo = { oid: oid, smId: order.smId, distributor: order.distributor, bid: order.bid, date: today, items: items, offline: false };
+    var rows = orders.map(function(r){ return { oid: String(r[0]), date: r[1] instanceof Date ? Utilities.formatDate(r[1],'Asia/Kolkata','yyyy-MM-dd') : String(r[1]).slice(0,10), status: String(r[3]), bid: String(r[6]) }; });
+    c.orderCountInMonth = countConfirmedOrdersInMonth(rows, eo.bid, today.slice(0,7), oid);
+    var used = {}; budgetRowsMapped_(ss).forEach(function(r){ used[r.scheme] = RuleCore.round2((used[r.scheme]||0) + (r.type === 'RESERVE' ? r.amount : -r.amount)); });
+    c.budgetUsed = used;
+    var ev = evaluateSchemes(eo, c);
+    var diffs = compareProvisional(order.provisional, ev);
+    var reserved = [];
+    try {
+      // 4) reserve budget (inside the same lock => no other order can sneak in)
+      ev.applied.forEach(function(a){
+        if (!(a.cost > 0)) return;
+        var sc = c.schemes.filter(function(s){ return s.code === a.scheme; })[0];
+        var d = budgetDecide(budgetRowsMapped_(ss), { requestId: oid + '|' + a.scheme, scheme: a.scheme, type: 'RESERVE', amount: a.cost, budget: sc ? sc.budget : null, orderId: oid });
+        if (d.action === 'REJECT') throw new Error('BUDGET:' + a.scheme + ':' + d.reason);
+        if (d.action === 'APPEND') { appendBudget_(budSh, d.row); reserved.push({ requestId: oid + '|' + a.scheme, scheme: a.scheme }); }
+      });
+      // 5) snapshot + benefit ledger, 6) order rows LAST (commit marker)
+      var now = new Date().toISOString(), sr = snapshotRows(oid, ev, now);
+      sr.snap.forEach(function(r){ ss.getSheetByName(TAB_ORDER_SCHEME).appendRow(r); });
+      sr.ledger.forEach(function(r){ ss.getSheetByName(TAB_BENEFIT_LEDGER).appendRow(r); });
+      var saved = saveOrder({ oid: oid, smId: order.smId, smName: order.smName, bid: order.bid, bname: order.bname, bphone: order.bphone,
+        baddress: order.baddress, items: items, notes: order.notes, photoUrl: order.photoUrl, distributor: order.distributor });
+      if (!saved || !saved.ok) throw new Error('ORDER_SAVE_FAILED');
+      SpreadsheetApp.flush();
+    } catch (e) {
+      // compensate: give back budget, remove snapshot/ledger rows, so a retry starts clean
+      reserved.forEach(function(r){ var d = budgetDecide(budgetRowsMapped_(ss), { requestId: r.requestId, scheme: r.scheme, type: 'RELEASE' }); if (d.action === 'APPEND') appendBudget_(budSh, d.row); });
+      deleteRowsByOid_(ss, TAB_ORDER_SCHEME, oid); deleteRowsByOid_(ss, TAB_BENEFIT_LEDGER, oid);
+      return { ok: false, error: String(e.message || e), retry: String(e.message||e).indexOf('BUDGET') !== 0 };
+    }
+    return { ok: true, duplicate: false, oid: oid, confirmed: true, schemes: ev, differences: diffs,
+             message: diffs.length ? 'Scheme result changed after server confirmation' : 'Order saved and schemes confirmed' };
+  } finally { lock.releaseLock(); }
+}
+
+// Cancel: existing cancelOrder + give back budget + cancel pending free goods (needs named actor)
+function cancelOrderV2(oid, reason, actor){
+  if (!actor) return { ok: false, error: 'Authorised actor required' };
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) return { ok: false, retry: true, reason: 'Busy' };
+  try {
+    var ss = SpreadsheetApp.openById(SHEET_ID), res = cancelOrder(oid, reason, actor), released = 0, cancelled = 0;
+    var budSh = ss.getSheetByName(TAB_BUDGET_LEDGER);
+    budgetRowsMapped_(ss).filter(function(r){ return r.type === 'RESERVE' && r.orderId === oid; }).forEach(function(r){
+      var d = budgetDecide(budgetRowsMapped_(ss), { requestId: r.requestId, scheme: r.scheme, type: 'RELEASE' });
+      if (d.action === 'APPEND') { appendBudget_(budSh, d.row); released++; } });
+    var lg = ss.getSheetByName(TAB_BENEFIT_LEDGER);
+    for (var r = 2; lg && r <= lg.getLastRow(); r++) {
+      var row = lg.getRange(r,1,1,8).getValues()[0];
+      if (String(row[0]) !== oid) continue;
+      var c = benefitCancel({ earned: row[3], dispatched: row[4], cancelled: row[6] }, benefitPending({ earned: row[3], dispatched: row[4], cancelled: row[6] }), actor);
+      if (c.ok && c.row.cancelled !== row[6]) { lg.getRange(r,6).setValue(0); lg.getRange(r,7).setValue(c.row.cancelled); lg.getRange(r,8).setValue(new Date()); cancelled++; }
+    }
+    SpreadsheetApp.flush();
+    return { ok: true, ordersUpdated: res.updated, budgetReleased: released, benefitsCancelled: cancelled };
+  } finally { lock.releaseLock(); }
+}
+
+function getOrderSchemes(oid){
+  var ss = SpreadsheetApp.openById(SHEET_ID);
+  return { ok: true, oid: oid,
+    lines: tabRows_(ss, TAB_ORDER_SCHEME, 14).filter(function(r){ return String(r[0]) === oid; }),
+    benefits: tabRows_(ss, TAB_BENEFIT_LEDGER, 8).filter(function(r){ return String(r[0]) === oid; }) };
+}
+
+// DEV real-world order test. Run from editor AFTER deploying. Sends orders to the public DEV web app at the same moment.
+// Checks: same order sent 5x is saved once; 3 different orders from one retailer at once => exactly ONE earns the 2nd-order bonus (S3).
+function stressTestOrders(){
+  var url = 'https://script.google.com/macros/s/AKfycbx-T8fM92q3ZevXZO46Y3syz4xGSy5TbjwF04p35dmgTdwE7araZxSbMkZA3s-26o0j/exec';
+  var boxes = [{ code: 'KCTM01B006', qty: 1 }, { code: 'KCCP01B006', qty: 1 }];
+  function mk(oid, bid){ return { oid: oid, smId: 'SMABD1', smName: 'Stress', distributor: 'D001', bid: bid, bname: 'Stress Retailer', items: boxes }; }
+  function req(order){ return { url: url, method: 'post', contentType: 'text/plain', payload: JSON.stringify({ action: 'submitOrderV2', order: order }), muteHttpExceptions: true }; }
+  var stamp = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'HHmmss');
+  var A = 'STRESS-A' + stamp, B = 'STRESS-B' + stamp, C = 'STRESS-C' + stamp, D = 'STRESS-D' + stamp;
+  var sent = [req(mk(A,'STRESSR1')), req(mk(A,'STRESSR1')), req(mk(A,'STRESSR1')), req(mk(A,'STRESSR1')), req(mk(A,'STRESSR1')),
+              req(mk(B,'STRESSR2')), req(mk(C,'STRESSR2')), req(mk(D,'STRESSR2'))];
+  var pending = sent.map(function(r, i){ return i; }), results = {}, rounds = 0, firstFail = 0;
+  while (pending.length && rounds < 8) {
+    var resp = UrlFetchApp.fetchAll(pending.map(function(i){ return sent[i]; })), next = [];
+    resp.forEach(function(r, k){ var j = null; try { j = JSON.parse(r.getContentText()); } catch(e) {}
+      if (j && j.ok) results[pending[k]] = j; else { next.push(pending[k]); if (rounds === 0) firstFail++; } });
+    pending = next; rounds++; if (pending.length) Utilities.sleep(1500);
+  }
+  var ss = SpreadsheetApp.openById(SHEET_ID);
+  var orders = tabRows_(ss, TAB_ORDERS, 8).filter(function(r){ return String(r[0]).indexOf('STRESS-') === 0; });
+  var aLines = orders.filter(function(r){ return r[0] === A; }).length;                // 2 lines (2 items), once only
+  var s3 = {}; tabRows_(ss, TAB_ORDER_SCHEME, 14).forEach(function(r){ if (r[1] === 'S3' && String(r[0]).indexOf('STRESS-') === 0) s3[r[0]] = 1; });
+  var s3Orders = Object.keys(s3).filter(function(o){ return o === B || o === C || o === D; }).length;
+  var dupAnswers = [0,1,2,3,4].filter(function(i){ return results[i] && results[i].duplicate; }).length;
+  Logger.log('Round-1 failures (busy): ' + firstFail + ', retry rounds: ' + rounds + ', unanswered: ' + pending.length);
+  Logger.log('Same order x5 -> order lines saved: ' + aLines + ' (must be 2), answered "duplicate": ' + dupAnswers + ' (must be 4)');
+  Logger.log('3 simultaneous orders, one retailer -> orders earning 2nd-order bonus: ' + s3Orders + ' (must be exactly 1)');
+  var pass = pending.length === 0 && aLines === 2 && dupAnswers === 4 && s3Orders === 1;
+  Logger.log(pass ? 'ORDER STRESS TEST PASSED' : 'ORDER STRESS TEST FAILED');
+  return pass;
+}
+function cleanupOrderStress(){
+  var ss = SpreadsheetApp.openById(SHEET_ID);
+  [TAB_ORDERS, TAB_ORDER_SCHEME, TAB_BENEFIT_LEDGER].forEach(function(t){
+    var sh = ss.getSheetByName(t); if (!sh) return;
+    for (var r = sh.getLastRow(); r >= 2; r--) if (String(sh.getRange(r,1).getValue()).indexOf('STRESS-') === 0) sh.deleteRow(r); });
+  var bl = ss.getSheetByName(TAB_BUDGET_LEDGER);
+  for (var r = bl.getLastRow(); r >= 2; r--) if (String(bl.getRange(r,6).getValue()).indexOf('STRESS-') === 0) bl.deleteRow(r);
 }

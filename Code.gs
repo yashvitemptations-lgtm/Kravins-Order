@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.22-dev2';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.22-dev3';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -72,6 +72,7 @@ function doGet(e) {
     else if (p.action === 'visits')             r = getVisits(p.smId, p.distId, p.from||p.dateFrom, p.to||p.dateTo);
     else if (p.action === 'visitStats')         r = getVisitStats(p.smId);
     else if (p.action === 'version')            r = {ok:true, version:APP_VERSION, sheetId:SHEET_ID.slice(0,6)+'...', engine:(typeof SCHEME_ENGINE_VERSION!=='undefined'?SCHEME_ENGINE_VERSION:'none')};
+    else if (p.action === 'orderSchemes')       r = getOrderSchemes(p.oid);
     else if (p.action === 'schemePreview')      r = schemePreview(p.order);
     else if (p.action === 'ledgerTest')         r = reserveBudget(p.request, 'TEST', p.scheme, Number(p.amount), Number(p.budget), 'RESERVE');   // DEV stress test only
     else r = {ok:false, error:'Unknown action'};
@@ -86,6 +87,8 @@ function doPost(e) {
   try {
     var b = JSON.parse(e.postData.contents);
     if      (b.action === 'submitOrder')    r = saveOrder(b.order);
+    else if (b.action === 'submitOrderV2')  r = submitOrderV2(b.order);      // DEV: scheme-aware submit
+    else if (b.action === 'cancelOrderV2')  r = cancelOrderV2(b.orderId, b.reason, b.actor);
     else if (b.action === 'addParty')       r = saveParty(b.party);
     else if (b.action === 'addProduct')     r = saveProduct(b.product);
     else if (b.action === 'addSalesman')    r = saveSalesman(b.salesman);
