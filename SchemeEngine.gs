@@ -109,8 +109,13 @@ var TradeScheme = {
     return sets;
   },
 
-  rewardSku: function(benefit, flavour){
+  // free pouch = same flavour + same size as the box. rewardBySourceRegex: [{skuRegex, suffix}]
+  // e.g. box KCTM01B006 + {skuRegex:'01B00[67]$', suffix:'01PSF4'} -> KCTM01PSF4
+  rewardSkuFor: function(benefit, boxCode, flavour){
     if (benefit.rewardSku) return benefit.rewardSku;
+    var rules = benefit.rewardBySourceRegex || [];
+    for (var k = 0; k < rules.length; k++)
+      if (new RegExp(rules[k].skuRegex).test(boxCode)) return 'KC' + boxCode.slice(2,4) + rules[k].suffix;
     return (benefit.rewardSkuByFlavour || {})[flavour] || null;
   },
 
@@ -135,16 +140,23 @@ var TradeScheme = {
         var counts = {};
         matched.forEach(function(i){ var f = (ctx.products[i.code]||{}).flavour; counts[f] = (counts[f]||0) + i.qty; });
         var sets = TradeScheme.pairSets(counts);
-        var free = {};
-        sets.forEach(function(pr){ pr.forEach(function(f){ free[f] = (free[f]||0) + b.perBox; }); });
-        Object.keys(free).forEach(function(f){
-          var sku = TradeScheme.rewardSku(b, f);
-          res.freeLines.push({ rewardSku: sku, flavour: f, qty: free[f] });
+        var paired = {};   // boxes per flavour that take part in a set
+        sets.forEach(function(pr){ pr.forEach(function(f){ paired[f] = (paired[f]||0) + 1; }); });
+        var free = {};     // key = reward sku  (same flavour, same size as the box that earned it)
+        matched.forEach(function(i){
+          var f = (ctx.products[i.code]||{}).flavour, take = Math.min(i.qty, paired[f]||0);
+          if (take <= 0) return;
+          paired[f] -= take;
+          var sku = TradeScheme.rewardSkuFor(b, i.code, f);
+          var k = sku + '|' + f;
+          free[k] = free[k] || { rewardSku: sku, flavour: f, qty: 0, sourceBoxes: [], unitValue: b.rewardUnitValue || 0 };
+          free[k].qty += take * b.perBox; free[k].sourceBoxes.push(i.code + ' x' + take);
         });
-        res.notes.push(sets.length + ' flavour-pair set(s); ' + b.perBox + ' free per box');
+        Object.keys(free).forEach(function(k){ res.freeLines.push(free[k]); });
+        res.notes.push(sets.length + ' flavour-pair set(s); ' + b.perBox + ' free per paired box');
       }
       else if (b.type === 'FREE_FIXED') {
-        res.freeLines.push({ rewardSku: b.rewardSku, flavour: null, qty: b.qty });
+        res.freeLines.push({ rewardSku: b.rewardSku, flavour: null, qty: b.qty, unitValue: b.rewardUnitValue || 0 });
         res.notes.push(b.qty + ' x ' + b.rewardSku + ' free');
       }
       else if (b.type === 'SLAB_PERCENT') {
@@ -167,7 +179,7 @@ var TradeScheme = {
     res.totalFree = res.freeLines.reduce(function(s2,f){ return s2 + f.qty; }, 0);
     // benefit cost (for budget): discount + free goods valued at retailer price
     res.cost = RuleCore.round2(res.totalDiscount + res.freeLines.reduce(function(s2,f){
-      var p = (ctx.products[f.rewardSku]||{}).price || 0; return s2 + f.qty * p; }, 0));
+      var p = (ctx.products[f.rewardSku]||{}).price || f.unitValue || 0; return s2 + f.qty * p; }, 0));
     return res;
   }
 };
@@ -252,10 +264,10 @@ function setupSchemeSheets(){
       ['S2','Display Box combo - 2 free pouches per box','FREE_GOODS','Draft',20,'','','',1,'','setup','',now,
         {conditions:{fact:'distinctFlavours',match:{skuRegex:BOX},op:'>=',value:2},
          benefits:[{type:'FREE_PER_BOX_IN_FLAVOUR_PAIR',match:{skuRegex:BOX},perBox:2,
-           rewardSkuByFlavour:{'Tams':'PENDING-POUCH-CODE-TM','Crazy Poms':'PENDING-POUCH-CODE-CP'}}]}],
+           rewardUnitValue:8.33,rewardBySourceRegex:[{skuRegex:'01B00[67]$',suffix:'01PSF4'},{skuRegex:'01B001$',suffix:'01PSF2'}]}]}],
       ['S3','Second order of month - 10 free pouches','FREE_GOODS','Draft',30,'','','',1,'','setup','',now,
         {conditions:{all:[{fact:'orderNumberInMonth',op:'==',value:2},{fact:'distinctFlavours',match:{skuRegex:BOX},op:'>=',value:2}]},
-         benefits:[{type:'FREE_FIXED',rewardSku:'PENDING-POUCH-CODE',qty:10}]}]
+         benefits:[{type:'FREE_FIXED',rewardSku:'KCTM01PSF4',qty:10,rewardUnitValue:8.33}]}]
     ];
     seeds.forEach(function(s){
       sch.appendRow(s.slice(0,13)); rl.appendRow([s[0], s[8], JSON.stringify(s[13])]);

@@ -11,10 +11,10 @@ const S1={code:'S1',name:'250g Pouch Rs40 off',status:'Active',priority:10,versi
  rule:{benefits:[{type:'DISCOUNT_PER_UNIT',match:{skuRegex:'010250$'},amount:40}]}};
 const S2={code:'S2',name:'Box combo',status:'Active',priority:20,version:1,scopes:[],
  rule:{conditions:{fact:'distinctFlavours',match:{skuRegex:BOX},op:'>=',value:2},
- benefits:[{type:'FREE_PER_BOX_IN_FLAVOUR_PAIR',match:{skuRegex:BOX},perBox:2,rewardSkuByFlavour:{Tams:'PCH_TM','Crazy Poms':'PCH_CP'}}]}};
+ benefits:[{type:'FREE_PER_BOX_IN_FLAVOUR_PAIR',match:{skuRegex:BOX},perBox:2,rewardBySourceRegex:[{skuRegex:'01B00[67]$',suffix:'01PSF4'},{skuRegex:'01B001$',suffix:'01PSF2'}]}]}};
 const S3={code:'S3',name:'2nd order bonus',status:'Active',priority:30,version:1,scopes:[],
  rule:{conditions:{all:[{fact:'orderNumberInMonth',op:'==',value:2},{fact:'distinctFlavours',match:{skuRegex:BOX},op:'>=',value:2}]},
- benefits:[{type:'FREE_FIXED',rewardSku:'PCH10',qty:10}]}};
+ benefits:[{type:'FREE_FIXED',rewardSku:'KCTM01PSF4',qty:10}]}};
 const mk=(items,x={})=>Object.assign({oid:'O1',smId:'SMABD1',distributor:'D001',bid:'BP0001',date:'2026-12-22',items},x);
 const it=(code,qty)=>({code,qty,price:P[code].price});
 const base=(sch,extra={})=>Object.assign({schemes:sch,products:P,orderCountInMonth:0},extra);
@@ -27,7 +27,11 @@ T('S1: effective price 208.33-40=168.33',()=>assert.equal(RuleCore.round2(208.33
 T('S2: Tams box + CP box => 2 free each (4)',()=>{
  const r=ev(mk([it('KCTM01B006',1),it('KCCP01B006',1)]),base([S2]));
  assert.equal(r.totals.freeQty,4);
- const f=r.applied[0].freeLines; assert.deepEqual(f.map(x=>[x.rewardSku,x.qty]).sort(),[['PCH_CP',2],['PCH_TM',2]]);});
+ const f=r.applied[0].freeLines; assert.deepEqual(f.map(x=>[x.rewardSku,x.qty]).sort(),[['KCCP01PSF4',2],['KCTM01PSF4',2]]);});
+T('S2: mixed sizes - free pouch size follows each box',()=>{P.KCCP01B001={flavour:'Crazy Poms',price:416.67};
+ const S2b=JSON.parse(JSON.stringify(S2));S2b.rule.conditions.match.skuRegex='01B00[1679]$';S2b.rule.benefits[0].match.skuRegex='01B00[1679]$';
+ const r=ev(mk([{code:'KCTM01B006',qty:1,price:416.67},{code:'KCCP01B001',qty:1,price:416.67}]),base([S2b]));
+ assert.deepEqual(r.applied[0].freeLines.map(x=>[x.rewardSku,x.qty]).sort(),[['KCCP01PSF2',2],['KCTM01PSF4',2]]);});
 T('S2: two boxes SAME flavour => no benefit',()=>{
  const r=ev(mk([it('KCTM01B006',2)]),base([S2])); assert.equal(r.applied.length,0);assert.equal(r.skipped[0].reason,'Conditions not met');});
 T('S2: refill pack counts as box',()=>{

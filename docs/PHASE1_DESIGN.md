@@ -56,5 +56,5 @@ Engine requirement: month-order-count condition (needs per-retailer confirmed-or
 
 ## 10. Phase 2 status (22-Dec-2026)
 Built on scheme-engine-dev (NOT in main, NOT in live): SchemeEngine.gs (RuleCore + TradeScheme + sheet glue), tests/scheme_engine.test.js (19 passing), Code.gs +3 lines (APP_VERSION, ?action=version, ?action=schemePreview). Engine is read-only; order saving is NOT changed.
-OPEN: (1) item codes for loose 16g/20g pouches given as free goods - seeds use PENDING-POUCH-CODE; (2) S2 rule for unequal boxes (3 Tams + 1 CP = 1 pair set) needs owner confirmation; (3) page-side version banner deferred to Phase 3 (dev pages cannot be served without touching live Pages).
+OPEN: (1) RESOLVED: free pouch codes = Item Master SFG pouches: 16g KC{TM,CP,..}01PSF2, 20g KCTM01PSF4 / KCCP01PSF4 (size follows the box). Note these are SFG items (UOM Kg in Item Master) - dispatch unit to be confirmed; (2) S2 unequal boxes rule still needs owner confirmation; (3) page-side version banner deferred to Phase 3.
 NOT YET TESTED: sheet glue inside real Apps Script; concurrency/budget-ledger/duplicate-request safety (needs ledger + LockService + tests on DEV deployment).
