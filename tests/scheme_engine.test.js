@@ -94,4 +94,7 @@ T('Extra scheme type: buy 2 boxes (any flavour) -> 2 free, repeats per 2 boxes',
  assert.equal(ev(mk([it('KCTM01B006',1)]),base([S4])).applied.length,0);
  const once=JSON.parse(JSON.stringify(S4));once.rule.benefits[0].repeat=false;
  assert.equal(ev(mk([it('KCTM01B006',6)]),base([once])).totals.freeQty,2);});
+T('Scheme with nothing to give is skipped, not listed as applied (live DEV test finding)',()=>{
+ const r=ev(mk([it('KCTM01B006',1),it('KCCP01B006',1)]),base([S1,S2]));
+ assert.deepEqual(r.applied.map(a=>a.scheme),['S2']); assert.equal(r.skipped[0].reason,'No qualifying products in order');});
 console.log('\n'+n+' tests passed');

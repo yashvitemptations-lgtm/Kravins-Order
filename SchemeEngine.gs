@@ -7,7 +7,7 @@
 // evaluateSchemes() is a PURE function: same input -> same output, no sheet access.
 // ═══════════════════════════════════════════════════════════════════════════
 
-var SCHEME_ENGINE_VERSION = '2026.12.22-1';
+var SCHEME_ENGINE_VERSION = '2026.12.22-2';
 
 // ───────────────────────── Part A: RuleCore (generic) ─────────────────────────
 var RuleCore = {
@@ -194,6 +194,7 @@ var TradeScheme = {
     });
     res.totalDiscount = RuleCore.round2(res.discountLines.reduce(function(s2,d){ return s2 + d.amount; }, 0) + res.orderDiscount);
     res.totalFree = res.freeLines.reduce(function(s2,f){ return s2 + f.qty; }, 0);
+    if (res.totalDiscount === 0 && res.totalFree === 0) return { met: false, reason: 'No qualifying products in order' };
     // benefit cost (for budget): discount + free goods valued at retailer price
     res.cost = RuleCore.round2(res.totalDiscount + res.freeLines.reduce(function(s2,f){
       var p = (ctx.products[f.rewardSku]||{}).price || f.unitValue || 0; return s2 + f.qty * p; }, 0));
@@ -213,7 +214,7 @@ function evaluateSchemes(order, ctx){
     var why = TradeScheme.eligible(s, order);
     if (why) { out.skipped.push({ scheme: s.code, reason: why }); return; }
     var r = TradeScheme.evalOne(s, order, ctx);
-    if (!r.met) { out.skipped.push({ scheme: s.code, reason: 'Conditions not met' }); return; }
+    if (!r.met) { out.skipped.push({ scheme: s.code, reason: r.reason || 'Conditions not met' }); return; }
     if (s.exclusiveGroup && usedGroups[s.exclusiveGroup]) {
       out.conflicts.push({ scheme: s.code, blockedBy: usedGroups[s.exclusiveGroup], group: s.exclusiveGroup });
       out.skipped.push({ scheme: s.code, reason: 'Conflict: ' + usedGroups[s.exclusiveGroup] + ' has higher priority in group ' + s.exclusiveGroup });
