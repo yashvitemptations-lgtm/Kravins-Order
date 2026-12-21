@@ -62,3 +62,9 @@ NOT YET TESTED: sheet glue inside real Apps Script; concurrency/budget-ledger/du
 ## 11. Decision 22-Dec-2026: free pouches are counted and dispatched in NOS (pieces) using the PSF codes above; Item Master UOM Kg applies to production only. Engine free quantity unit = Nos.
 
 ## 12. Decisions 22-Dec-2026: S2 unequal boxes = ONE pair only (confirmed). Additional scheme type FREE_PER_N_UNITS added (buy every N boxes of any flavour -> X free, repeat or once per order), 21 tests.
+
+## 13. Phase 2 acceptance results (22-Dec-2026)
+- Offline tests: 28 passing (engine, stacking, scope, slabs, budget, ledgers, free-goods).
+- DEV real-sheet tests: version check OK (sheetId 15xH6e = DEV); S1/S2/S3 previews match expected (400 off; 4 free; 14 free on 2nd order). One defect found (zero-benefit scheme listed as applied) -> fixed, retested.
+- DEV stress test PASSED on real Apps Script: 50 simultaneous requests; budget ledger total exactly 1000 (never overspent); 10 repeats of one requestId -> 1 row; 8 requests got "Busy" on first attempt and succeeded on retry with the same requestId; 0 unanswered after 2 retry rounds. Run took ~35 s for 50 concurrent requests => a script-wide lock serialises writers (throughput limit, see limitations).
+- NOT yet built/tested: writing Order_Scheme_Lines snapshot with order, benefit-ledger sheet writers, cancellation reversal, salesman/distributor UI, admin Scheme Management UI (Phase 3-4).
