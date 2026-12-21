@@ -41,7 +41,7 @@ A1 version action returns value on DEV. A2 mismatch banner appears when versions
 ## 8. Owner's real schemes (confirmed 21-Dec-2026) = acceptance test cases
 S1 "Pouch Discount": every 250g Pouch (all flavours, codes *010250) gets Rs 40 off PER POUCH.
 S2 "Display Box Combo": order has 2 Display Boxes (16g, 50 pouches) of DIFFERENT flavours -> each box earns 2 free 16g pouches of the SAME flavour.
-S3 "Second Order Bonus": retailer's 2nd order in the calendar month (cancelled orders not counted; all orders count, not only scheme orders) containing 2 Display Boxes of different flavours -> 10 free pouches (size/flavour split: TO CONFIRM).
+S3 "Second Order Bonus": retailer's 2nd order in the calendar month (cancelled orders not counted; all orders count, not only scheme orders) containing 2 Display Boxes of different flavours -> 10 free pouches (10 pouches of ONE reward SKU chosen by admin when creating the scheme; size per that SKU).
 Stacking: S2 and S3 BOTH apply when both qualify. S1 independent.
 Scope/dates: vary per scheme -> engine must support scope (all / distributor / salesman) and start/end per scheme. More scheme types expected -> rules are data (RuleJSON), not code.
 Engine requirement: month-order-count condition (needs per-retailer confirmed-order counter, excludes Cancelled).
