@@ -53,3 +53,8 @@ Engine requirement: month-order-count condition (needs per-retailer confirmed-or
 - Only 20g Tams/Crazy Poms boxes (B006) + refill packs (B007) circulate now; 16g (B001) inactive until launch. Active flags in DEV Master_Products: 32 Yes.
 - DEV Master_Products loaded (92 rows). Cols A-F keep legacy layout; extra cols G-N appended. Live sheet untouched.
 - Open: Party type column (far right of New_Parties) to choose price tier - needs owner OK before any change.
+
+## 10. Phase 2 status (22-Dec-2026)
+Built on scheme-engine-dev (NOT in main, NOT in live): SchemeEngine.gs (RuleCore + TradeScheme + sheet glue), tests/scheme_engine.test.js (19 passing), Code.gs +3 lines (APP_VERSION, ?action=version, ?action=schemePreview). Engine is read-only; order saving is NOT changed.
+OPEN: (1) item codes for loose 16g/20g pouches given as free goods - seeds use PENDING-POUCH-CODE; (2) S2 rule for unequal boxes (3 Tams + 1 CP = 1 pair set) needs owner confirmation; (3) page-side version banner deferred to Phase 3 (dev pages cannot be served without touching live Pages).
+NOT YET TESTED: sheet glue inside real Apps Script; concurrency/budget-ledger/duplicate-request safety (needs ledger + LockService + tests on DEV deployment).
