@@ -1,0 +1,58 @@
+// UI smoke test for the Payroll tab, the payslip overlay and the employee payslip page: the real pages in Chromium, answered by the real server code on in-memory sheets (fake PINs, local only).
+const {mkEnv}=require('./hr_env.js');const {chromium}=require('playwright');const assert=require('assert');const path=require('path');
+const SHOTS=process.argv[2]||'/tmp';let STEP='start',PG=null;
+const AD={pin:'0000'};const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r));return r;};
+(async()=>{
+ const e=mkEnv({now:'2026-04-05T06:00:00Z'});
+ const lv=e.sales.mk('Org_Levels');e.sales.sheets['Org_Levels']=lv;lv.d.push(['Code','Name','Rank','Track','Parents','RequireParent','Active','Notes'],['ASM','Area Sales Manager',3,'SALES','','No','Yes',''],['SM','Salesman',5,'SALES','ASM','No','Yes','']);
+ const en=e.sales.mk('Org_Entities');e.sales.sheets['Org_Entities']=en;en.d.push(['RowID','EntityID','Name','LevelCode','ParentID','LinkType','LinkID','From','To','Active'],['R1','E003','Test ASM','ASM','','','','2026-01-01','','Yes'],['R2','SMABD1','Vikas','SM','E003','SALESMAN','SMABD1','2026-01-01','','Yes'],['R3','SMABD2','Ajay','SM','E003','SALESMAN','SMABD2','2026-01-01','','Yes']);
+ ['Org_Coverage','Geo_Levels','Geo_Nodes'].forEach(x=>{e.sales.sheets[x]=e.sales.mk(x);e.sales.sheets[x].d.push(['h']);});
+ const sm=e.sales.mk('Master_Salesmen');e.sales.sheets['Master_Salesmen']=sm;sm.d.push(['ID'],['SMABD1','Vikas','+91 6350 573247','T1',1,'No','D001','Yes','9','','','M','A','Ahmedabad','Gujarat'],['SMABD2','Ajay','+91 74052 42683','T1',1,'No','D001','Yes','7','','','M','A','Ahmedabad','Gujarat']);
+ const vl=e.sales.mk('Visit_Log');e.sales.sheets['Visit_Log']=vl;vl.d.push(['Visit ID','Date','Time','SM ID','SM Name','Party ID']);
+ ['04','05','06','09','12','16'].forEach(d=>vl.d.push(['V'+d,'2026-03-'+d,'09:10:00','SMABD1','x','P']));['02','03','04','05','06'].forEach(d=>vl.d.push(['W'+d,'2026-03-'+d,'09:00:00','SMABD2','x','P']));
+ ok(e.X.setupHrSheet());ok(e.X.hrSyncEmployees(AD));
+ {const cur=e.X.hrState(AD).employees.filter(x=>x.empId==='SMABD1')[0];ok(e.X.hrSaveEmployee(Object.assign({},AD,{employee:Object.assign({},cur,{doj:'2026-03-04',bankName:'HDFC',accountNo:'001234567890',ifsc:'HDFC0000001',accountHolder:'Vikas'})})));}
+ for(const [id,from,lines] of [['SMABD1','2026-03-04',[{comp:'BASIC',amount:26000},{comp:'HRA',amount:13000},{comp:'INCENT_M',payout:'MONTHLY'}]],['SMABD2','2026-01-01',[{comp:'BASIC',amount:20800},{comp:'HRA',amount:5200}]]]){const s=ok(e.X.hrSaveSalary(Object.assign({},AD,{empId:id,effectiveFrom:from,lines})));ok(e.X.hrSalaryDecide(Object.assign({},AD,{assignId:s.assignId,decision:'approve'})));}
+ ok(e.X.hrPaySetting(Object.assign({},AD,{key:'COMPANY_NAME',value:'Kravins Foods'})));
+ const br=await chromium.launch();const ctx=await br.newContext({viewport:{width:1200,height:1000},acceptDownloads:true});const pg=PG=await ctx.newPage();
+ const errs=[];pg.on('pageerror',x=>errs.push(String(x)));pg.on('console',m=>{if(m.type()==='error'&&!/ERR_|Failed to load|fonts|net::/.test(m.text()))errs.push(m.text());});
+ await ctx.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.25-dev14'})});
+   const b=JSON.parse(r.request().postData());const fn=e.X[b.action];const out=fn?fn(b):{ok:false,error:'no such action '+b.action};
+   r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify(out)});});
+ const DEV=path.resolve(__dirname,'../../kravins-order-dev/');
+ await pg.goto('file://'+DEV+'/hr.html');
+ await pg.fill('#lp','0000');await pg.click('text=Login →');await pg.waitForSelector('#tabs .tab');
+ assert.ok((await pg.innerText('#tabs')).includes('Payroll'),'Payroll tab present');
+ STEP='calculate';await pg.click('#tabs .tab:has-text("Payroll")');await pg.waitForSelector('#py_month');
+ await pg.fill('#py_month','2026-03');await pg.click('button:has-text("Show")');await pg.waitForSelector('button:has-text("Calculate this month")');
+ await pg.click('button:has-text("Calculate this month")');await pg.waitForSelector('tr.cl');
+ let t=await pg.innerText('#pyBody');assert.ok(t.includes('Vikas')&&t.includes('Ajay')&&t.includes('Test ASM'),'three people listed');assert.ok(/DRAFT/.test(t),'status draft');assert.ok(/serious/.test(t),'serious problem shown for the manager with no salary');
+ await pg.screenshot({path:SHOTS+'/p1-run.png',fullPage:true});
+ STEP='detail and LOP';await pg.click('tr.cl:has-text("Vikas")');await pg.waitForSelector('#pyDet');
+ t=await pg.innerText('#pyDet');assert.ok(t.includes('Absent days (18)'),'18 absent days: '+t.slice(0,400));assert.ok(t.includes('incentive - not linked yet'),'incentive flagged');
+ await pg.click('button:has-text("Mark all open days as loss of pay")');await pg.waitForFunction(()=>{const d=document.getElementById('pyDet');return d&&/Loss of pay days\s*\n?\s*18/.test(d.innerText);});
+ t=await pg.innerText('#pyDet');assert.ok(/Loss of pay days\s*\n?\s*18/.test(t),'18 LOP days: '+t.slice(0,300));await pg.screenshot({path:SHOTS+'/p2-detail.png',fullPage:true});
+ STEP='workflow';await pg.click('button:has-text("1. Verify")');await pg.waitForSelector('#msg.er');assert.ok((await pg.innerText('#msg')).includes('serious problem'),'blocked without a reason');
+ await pg.fill('#py_over','Test ASM has no salary in this test');await pg.click('button:has-text("1. Verify")');await pg.waitForSelector('button:has-text("2. Submit for approval")');
+ await pg.click('button:has-text("2. Submit for approval")');await pg.waitForSelector('button:has-text("3. Approve")');await pg.click('button:has-text("3. Approve")');await pg.waitForSelector('button:has-text("4. Freeze month")');
+ await pg.fill('#py_over','Test ASM has no salary in this test');await pg.click('button:has-text("4. Freeze month")');await pg.waitForSelector('button:has-text("Reopen (needs a reason)")');
+ assert.ok((await pg.innerText('#pyBody')).includes('FROZEN'),'frozen');
+ STEP='payment and payslip';await pg.click('tr.cl:has-text("Ajay")');await pg.waitForSelector('#pm_amt');await pg.fill('#pm_ref','UTR-AJAY-1');await pg.click('button:has-text("Record payment")');await pg.waitForSelector('#pyDet:has-text("UTR-AJAY-1")');
+ assert.ok((await pg.innerText('#pyBody')).includes('PAID'),'Ajay shows paid');
+ await pg.click('#pyDet button:has-text("View payslip")');await pg.waitForSelector('#slipBox .slip');t=await pg.innerText('#slipBox');assert.ok(t.includes('Kravins Foods')&&t.includes('Ajay')&&t.includes('Net pay')&&t.includes('PAID'),'payslip content: '+t.slice(0,300));
+ assert.ok(!t.includes('001234567890'),'no full account number on the payslip');await pg.screenshot({path:SHOTS+'/p3-payslip.png',fullPage:true});await pg.click('#slipClose');
+ STEP='excel';const [dl]=await Promise.all([pg.waitForEvent('download'),pg.click('button:has-text("Download Excel")')]);assert.strictEqual(dl.suggestedFilename(),'payroll-2026-03.xlsx');await dl.saveAs(SHOTS+'/payroll-2026-03.xlsx');
+ STEP='loans';await pg.click('button:has-text("Loans & advances")');await pg.waitForSelector('#ln_emp');await pg.selectOption('#ln_emp','SMABD2');await pg.fill('#ln_amt','3000');await pg.fill('#ln_inst','1000');await pg.fill('#ln_start','2026-04');await pg.fill('#ln_reason','Test advance');
+ await pg.click('button:has-text("Save - goes for approval")');await pg.waitForSelector('tr:has-text("LN0001")');await pg.click('button:has-text("Approve")');await pg.waitForSelector('tr:has-text("LN0001"):has-text("ACTIVE")');await pg.screenshot({path:SHOTS+'/p4-loans.png',fullPage:true});
+ STEP='items';await pg.click('button:has-text("One-off items")');await pg.waitForSelector('#it_emp');await pg.fill('#py_month','2026-04');await pg.click('button:has-text("Show")');await pg.waitForSelector('#it_emp');
+ await pg.selectOption('#it_emp','SMABD1');await pg.fill('#it_name','Festival bonus');await pg.fill('#it_amt','500');await pg.fill('#it_reason','Diwali');await pg.click('button:has-text("Save - goes for approval")');await pg.waitForSelector('tr:has-text("PI0001")');
+ STEP='settings';await pg.click('button:has-text("Settings")');await pg.waitForSelector('#ps_basis');await pg.selectOption('#ps_rule','AUTO');await pg.click('button:has-text("Save settings")');await pg.waitForSelector('#msg.ok');
+ assert.ok((await pg.innerText('#msg')).includes('saved'),'settings saved');
+ STEP='employee payslip page';const pg2=PG=await ctx.newPage();const errs2=[];pg2.on('pageerror',x=>errs2.push(String(x)));
+ await pg2.goto('file://'+DEV+'/payslip.html?id=SMABD1');assert.strictEqual(await pg2.inputValue('#i_id'),'SMABD1');await pg2.fill('#i_pin','9');await pg2.click('button:has-text("Log in")');await pg2.waitForSelector('.m');
+ assert.ok((await pg2.innerText('#list')).includes('March 2026'),'month listed');await pg2.click('.m');await pg2.waitForSelector('#slipBox .slip');t=await pg2.innerText('#slipBox');assert.ok(t.includes('Vikas')&&t.includes('Net pay')&&t.includes('UNPAID'),'employee payslip: '+t.slice(0,200));
+ await pg2.screenshot({path:SHOTS+'/p5-employee.png',fullPage:true});
+ const pg3=await ctx.newPage();await pg3.goto('file://'+DEV+'/payslip.html');await pg3.fill('#i_id','SMABD1');await pg3.fill('#i_pin','wrong');await pg3.click('button:has-text("Log in")');await pg3.waitForSelector('#err:has-text("Incorrect")');
+ assert.deepStrictEqual(errs.concat(errs2),[],'no page errors');
+ console.log('PAYROLL UI SMOKE PASSED');await br.close();
+})().catch(async x=>{console.error('FAILED at step:',STEP,'\n',x.message||x);try{if(PG)await PG.screenshot({path:(process.argv[2]||'/tmp')+'/fail.png',fullPage:true});}catch(e){}process.exit(1);});

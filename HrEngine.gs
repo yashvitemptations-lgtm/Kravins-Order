@@ -24,18 +24,27 @@ var HR_TABS = {
   'HR_LeavePolicies': ['PolicyID','Name','Lines','From','To','Version','Active','UpdatedBy','UpdatedAt'],
   'HR_Holidays':      ['Date','Name','Active','AddedBy'],
   'HR_LeaveReq':      ['ReqID','EmpID','Code','From','To','Days','Half','Reason','Status','CreatedBy','CreatedAt','MgrBy','MgrAt','MgrNote','HrBy','HrAt','HrNote'],
+  // phase 3 - payroll (see HrPayroll.gs)
+  'HR_PayRuns':     ['Month','Status','Basis','AbsentRule','Employees','Gross','Deductions','Net','Employer','Critical','Warn','CalcAt','CalcBy','VerifiedBy','VerifiedAt','SubmittedBy','SubmittedAt','ApprovedBy','ApprovedAt','FrozenBy','FrozenAt','OverrideNote','ReopenNote','RejectNote'],
+  'HR_PayLines':    ['Month','EmpID','Name','Designation','Department','WorkingDays','PaidDays','LopDays','Gross','Deductions','Net','Employer','Status','Data','CalcAt','CalcBy'],
+  'HR_PayLop':      ['Month','EmpID','Date','Decision','Note','By','At'],
+  'HR_Loans':       ['LoanID','EmpID','Type','Principal','Instalment','StartMonth','Status','Reason','CreatedBy','CreatedAt','DecidedBy','DecidedAt','DecisionNote'],
+  'HR_LoanRec':     ['LoanID','Month','Amount','Kind','Reason','By','At'],
+  'HR_PayItems':    ['ItemID','EmpID','Month','Kind','Name','Amount','Reason','Status','CreatedBy','CreatedAt','DecidedBy','DecidedAt','Applied'],
+  'HR_PayPayments': ['PayID','Month','EmpID','Amount','Date','Mode','Ref','Remarks','By','At'],
   'HR_AttCorr':       ['CorrID','EmpID','Date','Type','Reason','Original','Status','CreatedBy','CreatedAt','MgrBy','MgrAt','MgrNote','HrBy','HrAt','HrNote']
 };
 // columns (1-based) kept as text so Sheets never turns IDs, dates, phone and account numbers into numbers/dates
 var HR_TEXTCOLS = { 'HR_Employees':[1,6,8,19,20,21], 'HR_EmpHistory':[2,4], 'HR_Salary':[1,2,3,4,5], 'HR_Users':[1,6], 'HR_Templates':[1],
-  'HR_AttPolicies':[1,4,6,8,9], 'HR_LeaveTypes':[1], 'HR_LeavePolicies':[1,4,5], 'HR_Holidays':[1], 'HR_LeaveReq':[1,2,4,5], 'HR_AttCorr':[1,2,3] };
+  'HR_AttPolicies':[1,4,6,8,9], 'HR_LeaveTypes':[1], 'HR_LeavePolicies':[1,4,5], 'HR_Holidays':[1], 'HR_LeaveReq':[1,2,4,5], 'HR_AttCorr':[1,2,3],
+  'HR_PayRuns':[1], 'HR_PayLines':[1,2], 'HR_PayLop':[1,2,3], 'HR_Loans':[1,2,6], 'HR_LoanRec':[1,2], 'HR_PayItems':[1,2,3,13], 'HR_PayPayments':[1,2,3,5] };
 
 // ── pure rules (no Google services; fully testable offline) ──
 var HrCore = (function(){
   var COMP_TYPES = ['EARNING_FIXED','EARNING_VARIABLE','DEDUCTION','EMPLOYER'];
   var CALC_TYPES = ['FIXED','PERCENT','EXTERNAL','MANUAL'];
   var PAYOUTS    = ['MONTHLY','SEPARATE','QUARTERLY','ANNUAL','HOLD'];
-  var PERMS      = ['emp.view','emp.edit','bank.view','bank.edit','salary.view','salary.edit','salary.approve','comp.edit','list.edit','att.view','att.edit','leave.apply','leave.approve'];
+  var PERMS      = ['emp.view','emp.edit','bank.view','bank.edit','salary.view','salary.edit','salary.approve','comp.edit','list.edit','att.view','att.edit','leave.apply','leave.approve','payroll.view','payroll.run','payroll.approve','payroll.pay','loan.edit'];
   var STATUSES   = ['Active','Notice','Resigned','Terminated','Exited'];
   var EVENTS     = ['JOIN','REJOIN','DESIGNATION_CHANGE','PROMOTION','TERRITORY_CHANGE','TRANSFER','MANAGER_CHANGE','RESIGN','TERMINATE','EXIT'];
   function r2(x){ return Math.round(Number(x) * 100) / 100; }

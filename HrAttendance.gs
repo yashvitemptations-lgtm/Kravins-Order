@@ -228,9 +228,7 @@ function hrAttGate_(b, perm, adminOnly, inLock){
     if (!hrAttEnsure_(HR_SELF_.ss, inLock)) return { fail:{ ok:false, retry:true, error:'Busy - please try again' } };
     return { ss:HR_SELF_.ss, a:HR_SELF_.a };
   }
-  var g = hrGate_(b, perm, adminOnly); if (g.fail) return g;
-  if (!hrAttEnsure_(g.ss, inLock)) return { fail:{ ok:false, retry:true, error:'Busy - please try again' } };
-  return g;
+  return hrGateEnsure_(b, perm, adminOnly, inLock, hrAttEnsure_);
 }
 
 function hrAttPolOut_(r){ return { policyId:String(r[0]), name:String(r[1]), source:String(r[2]), weeklyOff:String(r[3]), halfDay:String(r[4]).toUpperCase() === 'Y', lateCutoff:String(r[5] || ''), lateMarksPerHalf:Number(r[6]) || 0, from:orgD_(r[7]), to:orgD_(r[8]), version:Number(r[9]) || 1, active:String(r[10]).toLowerCase() !== 'no' }; }

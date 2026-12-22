@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.24-dev13';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.25-dev14';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -141,6 +141,26 @@ function doPost(e) {
     else if (b.action === 'selfLeaveSave')                  r = selfLeaveSave(b);
     else if (b.action === 'selfCorrSave')                   r = selfCorrSave(b);
     else if (b.action === 'selfCancel')                     r = selfCancel(b);
+    else if (b.action === 'hrPayConfig')                          r = hrPayConfig(b);
+    else if (b.action === 'hrPayRun')                             r = hrPayRun(b);
+    else if (b.action === 'hrPayLine')                            r = hrPayLine(b);
+    else if (b.action === 'hrPayCalculate')                       r = hrPayCalculate(b);
+    else if (b.action === 'hrPayLop')                             r = hrPayLop(b);
+    else if (b.action === 'hrPayWorkflow')                        r = hrPayWorkflow(b);
+    else if (b.action === 'hrLoanList')                           r = hrLoanList(b);
+    else if (b.action === 'hrLoanSave')                           r = hrLoanSave(b);
+    else if (b.action === 'hrLoanDecide')                         r = hrLoanDecide(b);
+    else if (b.action === 'hrLoanAdjust')                         r = hrLoanAdjust(b);
+    else if (b.action === 'hrPayItemList')                        r = hrPayItemList(b);
+    else if (b.action === 'hrPayItemSave')                        r = hrPayItemSave(b);
+    else if (b.action === 'hrPayItemDecide')                      r = hrPayItemDecide(b);
+    else if (b.action === 'hrPayPaymentList')                     r = hrPayPaymentList(b);
+    else if (b.action === 'hrPayPaymentSave')                     r = hrPayPaymentSave(b);
+    else if (b.action === 'hrPaySetting')                         r = hrPaySetting(b);
+    else if (b.action === 'hrPayslip')                            r = hrPayslip(b);
+    else if (b.action === 'hrPayExport')                          r = hrPayExport(b);
+    else if (b.action === 'selfPayslips')                         r = selfPayslips(b);
+    else if (b.action === 'selfPayslip')                          r = selfPayslip(b);
     else if (b.action === 'mgrAttList')                     r = mgrAttList(b.entityId, b.pin, b.month);
     else if (b.action === 'mgrAttDecide')                   r = mgrAttDecide(b.entityId, b.pin, b.kind, b.id, b.decision, b.note);
     else if (b.action === 'incList')           r = incList(b.pin);
