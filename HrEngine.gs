@@ -167,6 +167,14 @@ function hrSS_(){
   var id = PropertiesService.getScriptProperties().getProperty('HR_SHEET_ID');
   return id ? SpreadsheetApp.openById(id) : null;
 }
+
+// Writes one row with the text-only columns forced to plain text FIRST, so phone numbers like +91 63... or IDs like 00123
+// are never turned into formulas, numbers or dates by Google Sheets.
+function hrPut_(sh, tab, line, row){
+  (HR_TEXTCOLS[tab] || []).forEach(function(c){ sh.getRange(line, c).setNumberFormat('@'); });
+  sh.getRange(line, 1, 1, row.length).setValues([row]);
+}
+function hrAppend_(ss, tab, row){ var sh = ss.getSheetByName(tab); hrPut_(sh, tab, sh.getLastRow() + 1, row); }
 function hrNoSheet_(){ return { ok:false, error:'The HR sheet is not set up yet. Open Apps Script, choose setupHrSheet and press Run once.' }; }
 function hrEnsureTabs_(ss){
   var created = [];
@@ -183,7 +191,7 @@ function hrRows_(ss, name){
   return sh.getRange(2,1,sh.getLastRow()-1,HR_TABS[name].length).getValues();
 }
 function hrAudit_(ss, action, actor, ref, before, after){
-  ss.getSheetByName('HR_Audit').appendRow([new Date(), action, actor, ref || '', before ? JSON.stringify(before).slice(0,1500) : '', after ? JSON.stringify(after).slice(0,1500) : '']);
+  hrAppend_(ss, 'HR_Audit', [new Date(), action, actor, ref || '', before ? JSON.stringify(before).slice(0,1500) : '', after ? JSON.stringify(after).slice(0,1500) : '']);
 }
 
 // Run ONCE from the Apps Script editor. Creates the separate restricted HR sheet and stores its ID privately.
@@ -327,15 +335,15 @@ function hrSyncEmployees(b){
     var org = orgLoad_(main), today = hrToday_(), track = {}; org.levels.forEach(function(l){ track[l.code] = l; });
     var have = {}; hrRows_(ss, 'HR_Employees').forEach(function(r){ have[String(r[0])] = true; });
     var sm = {}; var sh = main.getSheetByName('Master_Salesmen');
-    if (sh && sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,26).getValues().forEach(function(r){ sm[String(r[0])] = r; });
+    if (sh && sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,Math.max(sh.getLastColumn(),15)).getValues().forEach(function(r){ sm[String(r[0])] = r; });
     var sheet = ss.getSheetByName('HR_Employees'), added = [], seen = {};
     org.rows.forEach(function(e){
       if (!e.active || e.from > today || (e.to && e.to < today) || seen[e.entityId]) return;
       var lv = track[e.levelCode]; if (!lv || lv.track !== 'SALES') return;
       seen[e.entityId] = true; if (have[e.entityId]) return;
-      var m = sm[e.entityId] || [];
-      sheet.appendRow([e.entityId, e.name, lv.name, 'Sales', '', '', String(m[25]).toLowerCase() === 'no' ? 'Exited' : 'Active', m[2] || '', '', m[10] || '', m[11] || '', m[12] || '', '', m[4] || '', '', '', '', '', '', '', '', '', a.actor, new Date()]);
-      ss.getSheetByName('HR_EmpHistory').appendRow([new Date(), e.entityId, 'JOIN', '', '', JSON.stringify({ source:'Structure tab' }), 'Imported - joining date still to be entered', a.actor]);
+      var m = sm[e.entityId] || [];   // same column order the app itself uses in getSalesmen(): 2 phone, 3 territory, 7 active, 12 address, 13 city, 14 state
+      hrAppend_(ss, 'HR_Employees', [e.entityId, e.name, lv.name, 'Sales', '', '', String(m[7]).toLowerCase() === 'no' ? 'Exited' : 'Active', m[2] || '', '', m[12] || '', m[13] || '', m[14] || '', '', m[3] || '', '', '', '', '', '', '', '', '', a.actor, new Date()]);
+      hrAppend_(ss, 'HR_EmpHistory', [new Date(), e.entityId, 'JOIN', '', '', JSON.stringify({ source:'Structure tab' }), 'Imported - joining date still to be entered', a.actor]);
       added.push(e.entityId);
     });
     hrAudit_(ss, 'EMP_SYNC', a.actor, added.join(','), null, { added:added.length });
@@ -361,8 +369,8 @@ function hrSaveEmployee(b){
     if (isNew) {
       row = [id, e.name, e.designation, e.department||'', e.category||'', e.doj, 'Active', e.mobile||'', e.email||'', e.address||'', e.city||'', e.state||'', e.baseLocation||'', e.territory||'',
         e.attPolicy||'', e.leavePolicy||'', e.tadaPolicy||'', e.incentiveMap||'', e.bankName||'', e.accountNo||'', String(e.ifsc||'').toUpperCase(), e.accountHolder||'', a.actor, new Date()];
-      ss.getSheetByName('HR_Employees').appendRow(row);
-      ss.getSheetByName('HR_EmpHistory').appendRow([new Date(), id, 'JOIN', e.doj, '', JSON.stringify({ designation:e.designation, territory:e.territory||'' }), 'New employee', a.actor]);
+      hrAppend_(ss, 'HR_Employees', row);
+      hrAppend_(ss, 'HR_EmpHistory', [new Date(), id, 'JOIN', e.doj, '', JSON.stringify({ designation:e.designation, territory:e.territory||'' }), 'New employee', a.actor]);
       hrAudit_(ss, 'EMP_NEW', a.actor, id, null, { name:e.name, designation:e.designation });
       return { ok:true, message:'Employee ' + id + ' created' };
     }
@@ -376,7 +384,7 @@ function hrSaveEmployee(b){
     nr[12] = e.baseLocation||''; nr[14] = e.attPolicy||''; nr[15] = e.leavePolicy||''; nr[16] = e.tadaPolicy||''; nr[17] = e.incentiveMap||'';
     if (HrCore.can(a.perms, 'bank.edit')) { nr[18] = e.bankName||''; nr[19] = e.accountNo||''; nr[20] = String(e.ifsc||'').toUpperCase(); nr[21] = e.accountHolder||''; }
     nr[22] = a.actor; nr[23] = new Date();
-    hit.sh.getRange(hit.line, 1, 1, nr.length).setValues([nr]);
+    hrPut_(hit.sh, 'HR_Employees', hit.line, nr);
     var after = hrEmpOut_(nr, true); ['bankName','accountNo','ifsc','accountHolder'].forEach(function(k){ delete before[k]; delete after[k]; });
     hrAudit_(ss, 'EMP_EDIT', a.actor, id, before, after);
     return { ok:true, message:'Employee ' + id + ' saved' };
@@ -403,8 +411,8 @@ function hrEmpEvent(b){
     else if (ev === 'REJOIN') { if (['Resigned','Terminated','Exited'].indexOf(status) < 0) return { ok:false, error:'Only an employee who has left can rejoin' }; before = status; nr[6] = 'Active'; after = 'Active'; }
     else if (ev === 'JOIN') return { ok:false, error:'Joining is recorded when the employee is created' };
     nr[22] = a.actor; nr[23] = new Date();
-    hit.sh.getRange(hit.line, 1, 1, nr.length).setValues([nr]);
-    ss.getSheetByName('HR_EmpHistory').appendRow([new Date(), id, ev, eff, String(before), String(after), note, a.actor]);
+    hrPut_(hit.sh, 'HR_Employees', hit.line, nr);
+    hrAppend_(ss, 'HR_EmpHistory', [new Date(), id, ev, eff, String(before), String(after), note, a.actor]);
     hrAudit_(ss, 'EMP_EVENT', a.actor, id, { event:ev, before:before }, { after:after, effective:eff });
     return { ok:true, message:ev + ' recorded for ' + id };
   });
@@ -425,7 +433,7 @@ function hrSaveComponent(b){
     if (cur && cur.type !== c.type) return { ok:false, error:'The type of an existing component cannot be changed - add a new component instead' };
     var row = [c.code, c.name, c.type, c.calc, String(c.base||'').toUpperCase(), c.source||'', c.active === false ? 'No' : 'Yes', Number(c.sort)||0, c.notes||''];
     if (cur) { var hit = hrFindRow_(ss, 'HR_Components', 0, c.code); hit.sh.getRange(hit.line, 1, 1, row.length).setValues([row]); }
-    else ss.getSheetByName('HR_Components').appendRow(row);
+    else hrAppend_(ss, 'HR_Components', row);
     hrAudit_(ss, cur ? 'COMP_EDIT' : 'COMP_NEW', a.actor, c.code, cur || null, c);
     return { ok:true, message:'Component ' + c.code + ' saved. Existing salary structures keep their old wording until revised.' };
   });
@@ -440,7 +448,7 @@ function hrSaveTemplate(b){
     if (id && !hit) return { ok:false, error:'No such template' };
     if (!id) { var mx = 0; hrRows_(ss, 'HR_Templates').forEach(function(r){ var m = String(r[0]).match(/^TPL(\d+)$/); if (m) mx = Math.max(mx, Number(m[1])); }); id = 'TPL' + ('000' + (mx + 1)).slice(-3); }
     var row = [id, t.name, t.appliesTo||'', JSON.stringify(n.lines), t.active === false ? 'No' : 'Yes', 1, a.actor, new Date()];
-    if (hit) { ver = (Number(hit.row[5]) || 1) + 1; row[5] = ver; hit.sh.getRange(hit.line, 1, 1, row.length).setValues([row]); } else ss.getSheetByName('HR_Templates').appendRow(row);
+    if (hit) { ver = (Number(hit.row[5]) || 1) + 1; row[5] = ver; hrPut_(hit.sh, 'HR_Templates', hit.line, row); } else hrAppend_(ss, 'HR_Templates', row);
     hrAudit_(ss, hit ? 'TPL_EDIT' : 'TPL_NEW', a.actor, id, hit ? { version:ver - 1 } : null, { name:t.name, lines:n.lines.length });
     return { ok:true, templateId:id, message:'Template ' + id + ' saved (version ' + ver + '). People already on it are not changed.' };
   });
@@ -478,7 +486,7 @@ function hrSaveSalary(b){
     if (tid && !hrFindRow_(ss, 'HR_Templates', 0, tid)) return { ok:false, error:'No such template' };
     var mx = 0; hrRows_(ss, 'HR_Salary').forEach(function(r){ var m = String(r[0]).match(/^SAL(\d+)$/); if (m) mx = Math.max(mx, Number(m[1])); });
     var aid = 'SAL' + ('0000' + (mx + 1)).slice(-4), c = HrCore.compute(n.lines);
-    ss.getSheetByName('HR_Salary').appendRow([aid, id, tid, b.effectiveFrom, '', JSON.stringify(n.lines), 'PENDING', String(b.reason).trim(), c.fixedGross, c.monthlyCTC, c.annualCTC, c.employer, c.deductions, c.takeHome, a.actor, new Date(), '', '', '']);
+    hrAppend_(ss, 'HR_Salary', [aid, id, tid, b.effectiveFrom, '', JSON.stringify(n.lines), 'PENDING', String(b.reason).trim(), c.fixedGross, c.monthlyCTC, c.annualCTC, c.employer, c.deductions, c.takeHome, a.actor, new Date(), '', '', '']);
     hrAudit_(ss, 'SAL_NEW', a.actor, aid, null, { emp:id, from:b.effectiveFrom, gross:c.fixedGross, ctc:c.monthlyCTC });
     return { ok:true, assignId:aid, totals:c, message:'Salary structure ' + aid + ' saved and waiting for approval' };
   });
@@ -526,7 +534,7 @@ function hrSaveRole(b){
     if (!String(r.name || '').trim()) return { ok:false, error:'Role name is required' };
     var perms = HrCore.parsePerms(r.permissions), pe = HrCore.permError(perms); if (pe) return { ok:false, error:pe };
     var hit = hrFindRow_(g.ss, 'HR_Roles', 0, code), row = [code, r.name, perms.join(','), r.active === false ? 'No' : 'Yes'];
-    if (hit) hit.sh.getRange(hit.line, 1, 1, 4).setValues([row]); else g.ss.getSheetByName('HR_Roles').appendRow(row);
+    if (hit) hit.sh.getRange(hit.line, 1, 1, 4).setValues([row]); else hrAppend_(g.ss, 'HR_Roles', row);
     hrAudit_(g.ss, hit ? 'ROLE_EDIT' : 'ROLE_NEW', g.a.actor, code, hit ? { perms:hit.row[2] } : null, { perms:perms.join(',') });
     return { ok:true, message:'Role ' + code + ' saved' };
   });
@@ -542,7 +550,7 @@ function hrSaveUser(b){
     if (!hit && !/^\d{4,8}$/.test(pin)) return { ok:false, error:'Give a PIN of 4 to 8 digits' };
     if (pin && !/^\d{4,8}$/.test(pin)) return { ok:false, error:'PIN must be 4 to 8 digits' };
     var row = [uid, u.name, u.roleCode, pin ? hrHash_(uid, pin) : hit.row[3], u.active === false ? 'No' : 'Yes', u.empId || '', g.a.actor, new Date()];
-    if (hit) hit.sh.getRange(hit.line, 1, 1, 8).setValues([row]); else g.ss.getSheetByName('HR_Users').appendRow(row);
+    if (hit) hrPut_(hit.sh, 'HR_Users', hit.line, row); else hrAppend_(g.ss, 'HR_Users', row);
     hrAudit_(g.ss, hit ? 'USER_EDIT' : 'USER_NEW', g.a.actor, uid, hit ? { role:hit.row[2] } : null, { role:u.roleCode, pinChanged:!!pin });
     return { ok:true, message:'User ' + uid + ' saved' + (pin ? ' (PIN set)' : '') };
   });
@@ -552,7 +560,7 @@ function hrSetSetting(b){
     var g = hrGate_(b, null, true); if (g.fail) return g.fail;
     var key = String(b.key || ''); if (['SAL_MAKER_CHECKER'].indexOf(key) < 0) return { ok:false, error:'Unknown setting' };
     var val = String(b.value || '').toUpperCase() === 'Y' ? 'Y' : 'N', hit = hrFindRow_(g.ss, 'HR_Settings', 0, key);
-    if (hit) hit.sh.getRange(hit.line, 2).setValue(val); else g.ss.getSheetByName('HR_Settings').appendRow([key, val, '']);
+    if (hit) hit.sh.getRange(hit.line, 2).setValue(val); else hrAppend_(g.ss, 'HR_Settings', [key, val, '']);
     hrAudit_(g.ss, 'SETTING', g.a.actor, key, hit ? { value:hit.row[1] } : null, { value:val });
     return { ok:true, message:key + ' = ' + val };
   });
