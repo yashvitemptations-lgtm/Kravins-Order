@@ -90,6 +90,13 @@ function doPost(e) {
     else if (b.action === 'submitOrderV2')  r = submitOrderV2(b.order);      // DEV: scheme-aware submit
     else if (b.action === 'cancelOrderV2')  r = cancelOrderV2(b.orderId, b.reason, b.actor);
     else if (b.action === 'schemeList')      r = schemeList(b.pin);
+    else if (b.action === 'incList')           r = incList(b.pin);
+    else if (b.action === 'incSave')           r = incSave(b.pin, b.actor, b.scheme);
+    else if (b.action === 'incSetStatus')      r = incSetStatus(b.pin, b.actor, b.code, b.status);
+    else if (b.action === 'incSimulate')       r = incSimulate(b.pin, b.scheme, b.empId, b.period);
+    else if (b.action === 'incCalculate')      r = incCalculate(b.pin, b.actor, b.code, b.period);
+    else if (b.action === 'incResults')        r = incResults(b.pin, b.code, b.period);
+    else if (b.action === 'incMyDashboard')    r = incMyDashboard(b.smId, b.pin, b.period);
     else if (b.action === 'orgGet')            r = orgGet(b.pin);
     else if (b.action === 'orgSaveLevel')      r = orgSaveLevel(b.pin, b.actor, b.level);
     else if (b.action === 'orgAddEntity')      r = orgAddEntity(b.pin, b.actor, b.entity);
