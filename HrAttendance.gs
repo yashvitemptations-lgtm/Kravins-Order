@@ -313,13 +313,32 @@ function hrAttBalances_(ss, sh, emp, year, month, rules){
 }
 
 // ── read routes ──
+// who is in a team/manager/department filter (used by the team table and the Excel export). Reporting lines come from the Structure tab, read-only.
+function hrAttPickIds_(sh, b){
+  var act = sh.emps.order.filter(function(i){ return sh.emps.map[i].status === 'Active' || sh.emps.map[i].status === 'Notice'; });
+  var mid = String(b.managerId || '').trim(), dep = String(b.department || '').trim(), deep = b.deep === true || String(b.deep) === 'true', self = b.includeSelf === true || String(b.includeSelf) === 'true';
+  if (mid) {
+    var mg = hrManagers_(), kids = {}, want = {}, stack = [mid];
+    Object.keys(mg).forEach(function(k){ var m = mg[k].managerId; if (m) (kids[m] = kids[m] || []).push(k); });
+    while (stack.length) { var cur = stack.pop(); (kids[cur] || []).forEach(function(k){ if (!want[k]) { want[k] = 1; if (deep) stack.push(k); } }); }
+    if (self) want[mid] = 1;
+    act = act.filter(function(i){ return want[i]; });
+  }
+  if (dep) act = act.filter(function(i){ return String(sh.emps.map[i].department || '') === dep; });
+  return act;
+}
+function hrAttFilterLists_(ss){
+  var emps = hrAttEmps_(ss), mg = hrManagers_(), names = {}, cnt = {}, deps = {};
+  emps.order.forEach(function(i){ var e = emps.map[i]; if (e.status !== 'Active' && e.status !== 'Notice') return; if (e.department) deps[e.department] = 1; var m = mg[i]; if (m && m.managerId) { names[m.managerId] = m.manager || m.managerId; cnt[m.managerId] = (cnt[m.managerId] || 0) + 1; } });
+  return { managers:Object.keys(cnt).map(function(k){ return { id:k, name:names[k], reports:cnt[k] }; }).sort(function(a, c){ return a.name < c.name ? -1 : 1; }), departments:Object.keys(deps).sort() };
+}
 function hrAttConfig(b){
   var g = hrAttGate_(b, 'att.view'); if (g.fail) return g.fail; var ss = g.ss;
   var ap = hrRows_(ss, 'HR_AttPolicies').map(hrAttPolOut_), lp = hrRows_(ss, 'HR_LeavePolicies').map(hrLvPolOut_), types = hrAttTypes_(ss);
   var hol = hrRows_(ss, 'HR_Holidays').filter(function(r){ return r[0]; }).map(function(r){ return { date:orgD_(r[0]), name:String(r[1]), active:String(r[2]).toLowerCase() !== 'no' }; }).sort(function(a, c){ return a.date < c.date ? -1 : 1; });
   return { ok:true, attVersion:HR_ATT_VERSION, attPolicies:ap, leavePolicies:lp, leaveTypes:Object.keys(types).map(function(k){ return types[k]; }).sort(function(a, c){ return a.sort - c.sort; }), holidays:hol,
     settings:{ LEAVE_APPROVAL:hrSetting_(ss, 'LEAVE_APPROVAL', 'MANAGER_THEN_HR'), CORR_APPROVAL:hrSetting_(ss, 'CORR_APPROVAL', 'MANAGER_THEN_HR'), CORR_MAX_DAYS_BACK:hrSetting_(ss, 'CORR_MAX_DAYS_BACK', '31'),
-      DEFAULT_ATT_POLICY:hrSetting_(ss, 'DEFAULT_ATT_POLICY', 'ATT_DEFAULT'), DEFAULT_LEAVE_POLICY:hrSetting_(ss, 'DEFAULT_LEAVE_POLICY', 'LV_SENIOR') } };
+      DEFAULT_ATT_POLICY:hrSetting_(ss, 'DEFAULT_ATT_POLICY', 'ATT_DEFAULT'), DEFAULT_LEAVE_POLICY:hrSetting_(ss, 'DEFAULT_LEAVE_POLICY', 'LV_SENIOR') }, filters:hrAttFilterLists_(ss) };
 }
 function hrAttMonth(b){
   var g = hrAttGate_(b, 'att.view'); if (g.fail) return g.fail; var ss = g.ss;
@@ -334,19 +353,19 @@ function hrAttMonth(b){
 function hrAttSummary(b){
   var g = hrAttGate_(b, 'att.view'); if (g.fail) return g.fail; var ss = g.ss;
   var ym = String(b.month || hrToday_().slice(0,7)); if (!/^\d{4}-\d{2}$/.test(ym)) return { ok:false, error:'Month must look like 2026-12' };
-  var mr = AttCore.monthRange(ym), sh = hrAttShared_(ss, mr.from, mr.to), ids = sh.emps.order.filter(function(i){ return sh.emps.map[i].status === 'Active' || sh.emps.map[i].status === 'Notice'; });
+  var mr = AttCore.monthRange(ym), sh = hrAttShared_(ss, mr.from, mr.to), ids = hrAttPickIds_(sh, b);
   var visits = hrAttVisits_(ids, mr.from, mr.to), rows = ids.map(function(i){
     var emp = sh.emps.map[i], ctx = hrAttCtx_(ss, sh, emp, mr.from, mr.to, visits), s = AttCore.summarize(AttCore.month(ctx, mr.from, mr.to), ctx._pol.lateMarksPerHalf, sh.today);
     var pend = sh.req.filter(function(r){ return r.empId === i && (r.status === 'PENDING_MGR' || r.status === 'PENDING_HR'); }).length + sh.corr.filter(function(c){ return c.empId === i && (c.status === 'PENDING_MGR' || c.status === 'PENDING_HR'); }).length;
     return { empId:i, name:emp.name, designation:emp.designation, policy:ctx._pol.policyId, source:ctx._pol.source, summary:s, pending:pend };
   });
-  return { ok:true, month:ym, rows:rows };
+  return { ok:true, month:ym, rows:rows, filter:{ managerId:String(b.managerId || ''), deep:b.deep === true || String(b.deep) === 'true', department:String(b.department || '') } };
 }
 // everything for one month in one go, for the Excel download: summary, day-by-day codes, leave requests, corrections and holidays
 function hrAttExport(b){
   var g = hrAttGate_(b, 'att.view'); if (g.fail) return g.fail; var ss = g.ss;
   var ym = String(b.month || hrToday_().slice(0,7)); if (!/^\d{4}-\d{2}$/.test(ym)) return { ok:false, error:'Month must look like 2026-12' };
-  var mr = AttCore.monthRange(ym), sh = hrAttShared_(ss, mr.from, mr.to), ids = sh.emps.order.filter(function(i){ return sh.emps.map[i].status === 'Active' || sh.emps.map[i].status === 'Notice'; });
+  var mr = AttCore.monthRange(ym), sh = hrAttShared_(ss, mr.from, mr.to), ids = hrAttPickIds_(sh, b);
   var visits = hrAttVisits_(ids, mr.from, mr.to), dates = null, set = {}, mg = hrManagers_();
   var rows = ids.map(function(i){
     var emp = sh.emps.map[i], ctx = hrAttCtx_(ss, sh, emp, mr.from, mr.to, visits), days = AttCore.month(ctx, mr.from, mr.to); if (!dates) dates = days.map(function(d){ return d.date; }); set[i] = 1;

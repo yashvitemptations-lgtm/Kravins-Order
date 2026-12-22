@@ -297,4 +297,22 @@ T('Excel export data: one month for everyone - summary, day codes, leave, correc
  assert.ok(H.sheets['HR_Audit'].d.some(r=>r[1]==='EXPORT'),'export is logged');
  ok(e.X.hrSaveUser(Object.assign({},AD,{user:{userId:'ACC',name:'Acc',roleCode:'ACCOUNTS',pin:'2222'}})));ok(e.X.hrAttExport({userId:'ACC',pin:'2222',month:'2026-03'}));
  bad(e.X.hrAttExport({userId:'ACC',pin:'0',month:'2026-03'}),/Incorrect/);bad(e.X.hrAttExport(Object.assign({},AD,{month:'March'})),/Month must/);});
+const eq=(a,b,m)=>assert.strictEqual(JSON.stringify(a),JSON.stringify(b),m);
+T('team filter: by manager (direct or whole team), department, with the manager optionally included; lists for the drop-downs; export honours it',()=>{
+ const e=setup();const H=e.books[e.props.HR_SHEET_ID];
+ const all=ok(e.X.hrAttSummary(Object.assign({},AD,{month:'2026-03'})));assert.strictEqual(all.rows.length,3,'E003, SMABD1, SMABD2');
+ const cfg=ok(e.X.hrAttConfig(AD));eq(cfg.filters.managers.map(m=>m.id),['E003']);assert.strictEqual(cfg.filters.managers[0].reports,2);eq(cfg.filters.departments,[...new Set(cfg.filters.departments)]);
+ const d=ok(e.X.hrAttSummary(Object.assign({},AD,{month:'2026-03',managerId:'E003'})));eq(d.rows.map(r=>r.empId).sort(),['SMABD1','SMABD2']);
+ const s=ok(e.X.hrAttSummary(Object.assign({},AD,{month:'2026-03',managerId:'E003',includeSelf:true})));eq(s.rows.map(r=>r.empId).sort(),['E003','SMABD1','SMABD2']);
+ assert.strictEqual(ok(e.X.hrAttSummary(Object.assign({},AD,{month:'2026-03',managerId:'SMABD1'}))).rows.length,0,'nobody reports to a salesman');
+ // a deeper line: SMABD1 now has a person below him; "whole team" includes him, "direct only" does not
+ const en=e.sales.sheets['Org_Entities'];en.d.push(['R9','TMP1','Trainee','SM','SMABD1','SALESMAN','TMP1','2026-01-01','','Yes']);
+ ok(e.X.hrSaveEmployee(Object.assign({},AD,{employee:{empId:'TMP1',name:'Trainee',designation:'Salesman',department:'Sales',doj:'2026-01-01'}})));
+ eq(ok(e.X.hrAttSummary(Object.assign({},AD,{month:'2026-03',managerId:'E003'}))).rows.map(r=>r.empId).sort(),['SMABD1','SMABD2']);
+ eq(ok(e.X.hrAttSummary(Object.assign({},AD,{month:'2026-03',managerId:'E003',deep:true}))).rows.map(r=>r.empId).sort(),['SMABD1','SMABD2','TMP1']);
+ const dp=ok(e.X.hrSaveEmployee(Object.assign({},AD,{employee:Object.assign({},e.X.hrState(AD).employees.filter(x=>x.empId==='SMABD2')[0],{department:'Marketing'})})));
+ eq(ok(e.X.hrAttSummary(Object.assign({},AD,{month:'2026-03',department:'Marketing'}))).rows.map(r=>r.empId),['SMABD2']);
+ eq(ok(e.X.hrAttSummary(Object.assign({},AD,{month:'2026-03',managerId:'E003',department:'Sales'}))).rows.map(r=>r.empId),['SMABD1']);
+ const x=ok(e.X.hrAttExport(Object.assign({},AD,{month:'2026-03',managerId:'E003',deep:true})));eq(x.rows.map(r=>r.empId).sort(),['SMABD1','SMABD2','TMP1']);assert.ok(x.leaves.every(l=>['SMABD1','SMABD2','TMP1'].includes(l.empId)));
+ assert.strictEqual(ok(e.X.hrAttSummary(Object.assign({},AD,{month:'2026-03',managerId:'NOBODY'}))).rows.length,0);});
 console.log('\n'+n+' tests passed');
