@@ -229,6 +229,12 @@ T('office staff (manual attendance): HR marks many days in one go; visit log ign
  bad(e.X.hrCorrSave(Object.assign({},AD,{empId:'E003',dates:['2026-03-09','2026-03-09'],type:'PRESENT',reason:'x',approveNow:true})),/twice/);
  ok(e.X.hrCorrSave(Object.assign({},AD,{empId:'E003',dates:['2026-03-09','2026-03-10'],type:'PRESENT',reason:'x'})));// without approveNow it is only a request
  });
+T('marking a whole range skips days that are not absent (weekly off, holiday, future)',()=>{
+ const e=setup();ok(e.X.hrAssignPolicy(Object.assign({},AD,{kind:'ATT',policyId:'ATT_OFFICE',empIds:['E003']})));ok(e.X.hrSaveHoliday(Object.assign({},AD,{date:'2026-03-04',name:'Fest'})));
+ const days=[];for(let d=1;d<=31;d++)days.push('2026-03-'+(d<10?'0':'')+d);
+ const r=ok(e.X.hrCorrSave(Object.assign({},AD,{empId:'E003',dates:days,type:'PRESENT',reason:'office register',approveNow:true,skipOthers:true})));
+ assert.strictEqual(r.ids.length,15,'working days 2-20 minus holiday, minus 3 Sundays (the 20th is today = no visit yet, skipped)');assert.ok(r.skipped>0);
+ assert.strictEqual(month(e,'E003').summary.absent,0);bad(e.X.hrCorrSave(Object.assign({},AD,{empId:'E003',dates:days,type:'PRESENT',reason:'again',approveNow:true,skipOthers:true})),/nothing to correct/);});
 T('manager only sees and decides for his own direct reports; list shows team status',()=>{
  const e=setup();withManager(e);ok(e.X.hrAssignPolicy(Object.assign({},AD,{kind:'LEAVE',policyId:'LV_FIELD',empIds:['SMABD1']})));
  const l=ok(e.X.hrLeaveSave(Object.assign({},AD,{empId:'SMABD1',code:'LEAVE',from:'2026-03-10',to:'2026-03-10',reason:'x'})));

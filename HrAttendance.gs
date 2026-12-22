@@ -510,6 +510,14 @@ function hrCorrSave(b){
     var lo = dates.slice().sort()[0], hi = dates.slice().sort()[dates.length - 1];
     if (!AttCore.validDate(lo) || !AttCore.validDate(hi)) return { ok:false, error:'Enter valid dates' };
     var visits = hrAttVisits_([id], lo, hi), ctx = hrAttCtx_(ss, sh, emp, lo, hi, visits, true), seen = {};
+    var skipped = 0;
+    if (b.skipOthers) {   // marking a whole range (for example office staff for a month): leave out days that are not simply absent
+      dates = dates.filter(function(d){
+        if (!AttCore.validDate(d) || d > sh.today) { skipped++; return false; }
+        var st = AttCore.dayStatus(ctx, d), dup = sh.corr.some(function(c){ return c.empId === id && c.date === d && (c.status === 'APPROVED' || c.status === 'PENDING_MGR' || c.status === 'PENDING_HR'); });
+        if (st.code !== 'A' || dup) { skipped++; return false; } return true; });
+      if (!dates.length) return { ok:false, error:'None of those days is an absent day, so there is nothing to correct' };
+    }
     for (var i = 0; i < dates.length; i++) {
       var d = dates[i]; if (!AttCore.validDate(d)) return { ok:false, error:d + ' is not a valid date' };
       if (seen[d]) return { ok:false, error:d + ' is listed twice' }; seen[d] = 1;
@@ -525,7 +533,7 @@ function hrCorrSave(b){
       made.push(cid);
     });
     hrAudit_(ss, 'CORR_NEW', a.actor, made.join(','), null, { emp:id, dates:dates.slice(0, 40), type:type, direct:!!b.approveNow });
-    return { ok:true, ids:made, message:made.length + ' correction(s) ' + (b.approveNow ? 'recorded and approved' : 'sent for approval') + ' for ' + emp.name };
+    return { ok:true, ids:made, skipped:skipped, message:made.length + ' correction(s) ' + (b.approveNow ? 'recorded and approved' : 'sent for approval') + ' for ' + emp.name + (skipped ? ' (' + skipped + ' day(s) skipped - not absent)' : '') };
   });
 }
 
