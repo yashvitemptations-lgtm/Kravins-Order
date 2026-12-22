@@ -226,3 +226,77 @@ function incLiability(pin, period, code){
   });
   return { ok:true, period:period || '', byStatus:byStatus, byIncentive:bySch, byEmployee:byEmp, total:grand };
 }
+
+
+// ═══════════ Manager (ASM / RSH / any management level) console: PIN access + dashboard ═══════════
+// Access lives in Org_Access (one row per management entity). The PIN is stored as a one-way hash, never as text.
+var MGR_HDR = ['EntityID','PinHash','Active','SetBy','SetAt'];
+function mgrHash_(entityId, pin){ return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, 'kravins-mgr|' + entityId + '|' + pin)); }
+function mgrAccessSheet_(ss){ var sh = ss.getSheetByName('Org_Access'); if (!sh) { sh = ss.insertSheet('Org_Access'); sh.getRange(1,1,1,MGR_HDR.length).setValues([MGR_HDR]).setFontWeight('bold'); sh.setFrozenRows(1); sh.getRange(1,2,Math.max(sh.getMaxRows(),2),1).setNumberFormat('@'); } return sh; }
+function orgSetAccess(pin, actor, entityId, newPin, active){
+  if (!incAdminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
+  if (!actor) return { ok:false, error:'Your name is required' };
+  entityId = String(entityId||'').trim(); newPin = String(newPin||'').trim();
+  if (!entityId) return { ok:false, error:'Choose a person' };
+  var ss = SpreadsheetApp.openById(SHEET_ID); if (!ss.getSheetByName('Org_Entities')) return { ok:false, error:'Organisation tabs are not set up yet' };
+  var org = orgLoad_(ss), ent = org.rows.filter(function(r){ return r.entityId === entityId; })[0];
+  if (!ent) return { ok:false, error:'No such person in the organisation structure' };
+  if (ent.linkType === 'SALESMAN') return { ok:false, error:'Salesmen use their own console and PIN' };
+  var sh = mgrAccessSheet_(ss), line = 0, cur = null;
+  if (sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,5).getValues().forEach(function(r, i){ if (String(r[0]) === entityId) { line = i + 2; cur = r; } });
+  if (!cur && !/^\d{4,8}$/.test(newPin)) return { ok:false, error:'Give a PIN of 4 to 8 digits' };
+  if (newPin && !/^\d{4,8}$/.test(newPin)) return { ok:false, error:'PIN must be 4 to 8 digits' };
+  var row = [entityId, newPin ? mgrHash_(entityId, newPin) : String(cur[1]), (active === false || active === 'No') ? 'No' : 'Yes', actor, new Date()];
+  if (line) sh.getRange(line,1,1,5).setValues([row]); else sh.appendRow(row);
+  return { ok:true, message: (newPin ? 'PIN set' : 'Access updated') + ' for ' + ent.name };
+}
+function mgrVerify_(ss, entityId, pin){
+  entityId = String(entityId||'').trim(); var sh = ss.getSheetByName('Org_Access'); if (!entityId || !sh || sh.getLastRow() < 2) return null;
+  var hit = null, h = mgrHash_(entityId, String(pin||'').trim());
+  sh.getRange(2,1,sh.getLastRow()-1,5).getValues().forEach(function(r){ if (String(r[0]) === entityId && String(r[1]) === h && String(r[2]) !== 'No') hit = r; });
+  if (!hit) return null;
+  var org = orgLoad_(ss), today = incToday_(), ent = org.rows.filter(function(r){ return r.entityId === entityId && OrgCore.activeAt(r, today); })[0] || org.rows.filter(function(r){ return r.entityId === entityId; }).pop();
+  return ent ? { org:org, ent:ent } : null;
+}
+function mgrLogin(entityId, pin){
+  var ss = SpreadsheetApp.openById(SHEET_ID), v = mgrVerify_(ss, entityId, pin); if (!v) return { ok:false, error:'Incorrect ID or PIN' };
+  var lv = v.org.levels.filter(function(l){ return l.code === v.ent.levelCode; })[0];
+  return { ok:true, id:v.ent.entityId, name:v.ent.name, level:v.ent.levelCode, levelName: lv ? lv.name : v.ent.levelCode };
+}
+// Everything a manager may see is limited to the salesmen below him/her in the structure.
+function mgrDashboard(entityId, pin, periodKey){
+  var ss = SpreadsheetApp.openById(SHEET_ID), v = mgrVerify_(ss, entityId, pin); if (!v) return { ok:false, error:'Incorrect ID or PIN' };
+  var today = incToday_(), key = periodKey || IncentiveCore.periodKeyFor('MONTHLY', today), range = IncentiveCore.periodRange('MONTHLY', key); if (!range) return { ok:false, error:'Invalid period' };
+  var org = v.org, ent = v.ent, asOf = range.from < ent.from ? ent.from : range.from;
+  var names = {}, targets = {}; (getSalesmen().salesmen || []).forEach(function(s){ names[s.id] = s.name; targets[s.id] = Number(s.target) || 0; });
+  var members = []; OrgCore.subtreeAt(org.rows, ent.entityId, asOf, 'SM').forEach(function(eid){ var r = OrgCore.rowAt(org.rows, eid, asOf); if (r && r.linkType === 'SALESMAN' && members.indexOf(r.linkId) < 0) members.push(r.linkId); });
+  var memberSet = {}; members.forEach(function(m){ memberSet[m] = 1; });
+  var shared = incShared_(ss), prods = shared.products || {};
+  var per = {}, byProd = {}, byDist = {}, orderIds = {}, total = 0;
+  members.forEach(function(m){ per[m] = { id:m, name:names[m] || m, sales:0, orders:{}, retailers:{}, target:targets[m] || 0 }; });
+  shared.orders.forEach(function(o){
+    var st = String(o.status||'').toLowerCase(); if (!memberSet[o.empId] || st === 'cancelled' || st === 'rejected' || !o.date || o.date < range.from || o.date > range.to) return;
+    total += o.value; var p = per[o.empId]; p.sales += o.value; p.orders[o.orderId] = 1; p.retailers[o.buyerId] = 1; orderIds[o.orderId] = 1;
+    var b = byProd[o.code] = byProd[o.code] || { code:o.code, name:(prods[o.code] && prods[o.code].name) || o.code, qty:0, value:0 }; b.qty += o.qty; b.value += o.value;
+    var d = byDist[o.distributor || '-'] = byDist[o.distributor || '-'] || { id:o.distributor || '-', sales:0 }; d.sales += o.value; });
+  var r2 = IncentiveCore.r2, teamTarget = 0; members.forEach(function(m){ teamTarget += targets[m] || 0; });
+  var ctx = { empId:ent.entityId, members:members, range:range, newRetailers:shared.newRet, firstOrderValue:shared.firstOrder, newDistributors:shared.newDist };
+  var newRet = IncentiveCore.metricValue({ type:'NEW_RETAILERS' }, [], ctx), newDist = IncentiveCore.metricValue({ type:'NEW_DISTRIBUTORS' }, [], ctx);
+  // this manager's own team incentives
+  var pay = incPayoutMap_(ss), adj = incAdjSums_(ss), incs = [], estTotal = 0;
+  if (ss.getSheetByName('Incentive_Schemes')) incLoadSchemes_(ss).filter(function(s){ return s.status === 'Active' && s.scope && s.scope.team && String(s.scope.team.level).toUpperCase() === ent.levelCode && (!s.start || s.start <= today) && (!s.end || s.end >= today)
+      && (!s.scope.team.employees || s.scope.team.employees === 'ALL' || s.scope.team.employees.indexOf(ent.entityId) >= 0); }).forEach(function(s){
+    var k = periodKey || IncentiveCore.periodKeyFor(s.periodType, today), me = incTeamEmployees_(ss, s, k, shared).filter(function(e){ return e.id === ent.entityId; })[0]; if (!me) return;
+    var c = incCalcOne_(ss, s, me, k, shared); estTotal += c.res.amount;
+    var st = incRows_(ss,'Incentive_Results').filter(function(r){ return r[0] === s.code + '|' + ent.entityId + '|' + k; })[0], view = st ? incResultView_(st, {}, pay, adj) : null;
+    incs.push({ code:s.code, name:s.name, period:k, from:c.range.from, to:c.range.to, estimated:c.res.amount, status: st ? String(st[10]) : 'ESTIMATED', metrics:c.res.metrics, next:c.res.next, explanation:c.res.explanation,
+      stored: view ? { amount:view.amount, approved:view.approved, adjustments:view.adjustments, net:view.net, paid:view.paid, pending:view.pending, payDate:view.payDate, payRef:view.payRef } : null });
+  });
+  var team = Object.keys(per).map(function(m){ var p = per[m]; return { id:p.id, name:p.name, sales:r2(p.sales), orders:Object.keys(p.orders).length, retailers:Object.keys(p.retailers).length, target:p.target, achievement:p.target > 0 ? Math.floor(p.sales / p.target * 1000) / 10 : null }; }).sort(function(a,b){ return b.sales - a.sales; });
+  var lv = org.levels.filter(function(l){ return l.code === ent.levelCode; })[0];
+  return { ok:true, who:{ id:ent.entityId, name:ent.name, level:ent.levelCode, levelName: lv ? lv.name : ent.levelCode }, period:key, range:range,
+    summary:{ sales:r2(total), orders:Object.keys(orderIds).length, salesmen:members.length, target:teamTarget, achievement:teamTarget > 0 ? Math.floor(total / teamTarget * 1000) / 10 : null, newRetailers:newRet, newDistributors:newDist },
+    team:team, products:Object.keys(byProd).map(function(c){ var b = byProd[c]; return { code:b.code, name:b.name, qty:b.qty, value:r2(b.value) }; }).sort(function(a,b){ return b.value - a.value; }).slice(0, 25),
+    distributors:Object.keys(byDist).map(function(d){ return { id:byDist[d].id, sales:r2(byDist[d].sales) }; }).sort(function(a,b){ return b.sales - a.sales; }),
+    incentives:incs, estimatedTotal:r2(estTotal), asOf:new Date().toISOString(), note:'Figures are for orders booked by the salesmen in your team. Final incentive is verified and approved by Admin.' };
+}

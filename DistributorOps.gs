@@ -85,3 +85,33 @@ function distAuditLog(orderId){
     logs.push({ action:String(r[1]).toUpperCase().replace(/ /g,'_'), details:det, actor:String(r[3]||''), ts: r[2] instanceof Date ? r[2].toISOString() : String(r[2]) }); });
   return { ok:true, logs:logs };
 }
+
+// ── "Mark as paid" - the distributor just presses a button; the order then counts as a fully paid bill for incentives that ask for it.
+// No amounts are typed: the full order total is taken as paid. "Undo" marks it unpaid again. Every press is logged.
+function distMarkPaid(b){
+  if (!b || !b.orderId || !b.distId) return { ok:false, error:'Order and distributor are required' };
+  var paid = b.paid !== false;
+  var v = verifyPin(String(b.distId), String(b.pin || ''), 'dist'); if (!v || !v.ok) return { ok:false, error:'Incorrect PIN - please log in again' };
+  return dopsLocked_(function(){
+    var ss = SpreadsheetApp.openById(SHEET_ID), o = dopsOrder_(ss, b.orderId);
+    if (!o) return { ok:false, error:'Order not found' };
+    if (o.dist !== String(b.distId).trim()) return { ok:false, error:'This order belongs to a different distributor' };
+    if (['Accepted','Dispatched'].indexOf(o.status) < 0) return { ok:false, error:'Order is ' + o.status + ' - only an accepted or dispatched order can be marked paid' };
+    var total = 0; o.lines.forEach(function(l){ total += (Number(o.sheet.getRange(l.line, 15).getValue()) || 0); });
+    var inv = ''; var dd = ss.getSheetByName(TAB_DISPATCH_DETAILS);
+    if (dd && dd.getLastRow() > 1) dd.getRange(2,1,dd.getLastRow()-1,4).getValues().forEach(function(r){ if (String(r[0]) === String(b.orderId)) inv = String(r[3]||''); });
+    var sh = ss.getSheetByName('Incentive_Payments'); if (!sh) { sh = ss.insertSheet('Incentive_Payments'); sh.getRange(1,1,1,8).setValues([['OrderID','InvoiceNo','InvoiceAmount','PaidAmount','PaidDate','Status','Reference','RecordedBy']]).setFontWeight('bold'); sh.setFrozenRows(1); }
+    var line = 0; if (sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,1).getValues().forEach(function(r, i){ if (String(r[0]) === String(b.orderId)) line = i + 2; });
+    var today = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd'), who = b.distName || b.distId;
+    var row = [b.orderId, inv, Math.round(total*100)/100, paid ? Math.round(total*100)/100 : 0, paid ? today : '', paid ? 'Paid' : 'Unpaid', 'Marked by distributor', who];
+    if (line) sh.getRange(line,1,1,8).setValues([row]); else sh.appendRow(row);
+    logOrderStatus_(ss, b.orderId, paid ? 'Marked paid' : 'Marked unpaid', who, 'distributor', { amount:row[2] });
+    return { ok:true, paid:paid, amount:row[2], message: paid ? 'Marked as paid' : 'Marked as unpaid' };
+  });
+}
+function distPaidList(distId){
+  if (!distId) return { ok:false, error:'Distributor is required' };
+  var ss = SpreadsheetApp.openById(SHEET_ID), sh = ss.getSheetByName('Incentive_Payments'), out = {};
+  if (sh && sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,8).getValues().forEach(function(r){ if (r[0]) out[String(r[0])] = String(r[5]||'') === 'Paid'; });
+  return { ok:true, paid:out };
+}

@@ -86,6 +86,8 @@ var IncentiveCore = (function(){
 
   // ── metrics. def: {type, filter}. ctx: {target, newRetailers:[{buyerId,addedBy,addedAt,status}], firstOrderValue:{}, empId, range, prior:{metricName:value}}
   function distinct(arr){ var s={}, n=0; arr.forEach(function(x){ if(x!=null && x!=='' && !s[x]){ s[x]=1; n++; } }); return n; }
+  // A new-retailer / new-distributor credit belongs to the employee who added it. For a team (manager) it belongs to any member of the team.
+  function ownerMatch(owner, ctx){ owner = String(owner||'').trim(); return !!owner && (owner === ctx.empId || (ctx.members && ctx.members.indexOf(owner) >= 0)); }
   function metricValue(def, facts, ctx){
     var fl = facts.filter(function(f){ return matches(f, def.filter); }), t = def.type, i, s = 0;
     if (t === 'SALES_VALUE') { fl.forEach(function(f){ s += f.value; }); return r2(s); }
@@ -98,11 +100,26 @@ var IncentiveCore = (function(){
     if (t === 'NEW_RETAILERS') {
       var seen = {}, n = 0, rg = ctx.range, minV = Number(def.minFirstOrder)||0;
       (ctx.newRetailers||[]).forEach(function(p){
-        if (seen[p.buyerId] || p.addedBy !== ctx.empId || String(p.status||'Active').toLowerCase() !== 'active') return;
+        if (seen[p.buyerId] || !ownerMatch(p.addedBy, ctx) || String(p.status||'Active').toLowerCase() !== 'active') return;
         var d = String(p.addedAt||'').slice(0,10); if (d < rg.from || d > rg.to) return;
         if (minV > 0 && !((ctx.firstOrderValue||{})[p.buyerId] >= minV)) return;
         seen[p.buyerId] = 1; n++; });
       return n;
+    }
+    if (t === 'NEW_DISTRIBUTORS') {
+      // One claim per distributor. It counts in the period in which it first meets EVERY condition the admin required
+      // (approval / agreement / first order / first dispatch / minimum first-order value). Withdrawn or rejected ones never count.
+      var sd = {}, cnt = 0, rq = (def.require || []).slice(), mn = Number(def.minFirstOrder)||0, rr = ctx.range;
+      if (mn > 0 && rq.indexOf('FIRST_ORDER') < 0) rq.push('FIRST_ORDER');
+      (ctx.newDistributors||[]).forEach(function(p){
+        if (sd[p.distId] || !ownerMatch(p.appointedBy, ctx)) return;
+        var st = String(p.status||'Active').toLowerCase(); if (st === 'withdrawn' || st === 'rejected') return;
+        var need = { APPROVED:p.approvedDate, AGREEMENT:p.agreementDate, FIRST_ORDER:p.firstOrderDate, FIRST_DISPATCH:p.firstDispatchDate }, d = String(p.appointedDate||'').slice(0,10), ok = true;
+        rq.forEach(function(k){ var x = String(need[k]||'').slice(0,10); if (!x) { ok = false; return; } if (x > d) d = x; });
+        if (!ok || !d || d < rr.from || d > rr.to) return;
+        if (mn > 0 && !(Number(p.firstOrderValue) >= mn)) return;
+        sd[p.distId] = 1; cnt++; });
+      return cnt;
     }
     throw new Error('Unknown metric type: ' + t);
   }
@@ -177,7 +194,7 @@ var IncentiveCore = (function(){
     if (!def || typeof def !== 'object') return ['Definition is missing'];
     var names = Object.keys(def.metrics || {});
     if (!names.length) errs.push('At least one metric is needed');
-    var types = ['SALES_VALUE','UNITS','BOXES','CARTONS','ORDERS','RETAILERS_BILLED','TARGET_PCT','NEW_RETAILERS'];
+    var types = ['SALES_VALUE','UNITS','BOXES','CARTONS','ORDERS','RETAILERS_BILLED','TARGET_PCT','NEW_RETAILERS','NEW_DISTRIBUTORS'];
     names.forEach(function(n){ if (types.indexOf(def.metrics[n].type) < 0) errs.push('Metric ' + n + ': unknown type ' + def.metrics[n].type); });
     if (!(def.benefits || []).length) errs.push('At least one benefit is needed');
     var btypes = ['FIXED_IF_MET','PER_UNIT','EVERY_N','PERCENT','SLAB_FIXED','SLAB_PERCENT','SLAB_PER_UNIT'];
@@ -209,7 +226,8 @@ var INC_TABS = {
   'Incentive_Results':  ['Key','Code','Version','EmpId','PeriodType','Period','Basis','Metrics','Amount','Explanation','Status','CalcAt','CalcBy'],
   'Incentive_Txn':      ['Key','Code','Period','EmpId','TxnId','OrderId','Date','Qty','Boxes','Cartons','Value'],
   'Incentive_Payments': ['OrderID','InvoiceNo','InvoiceAmount','PaidAmount','PaidDate','Status','Reference','RecordedBy'],
-  'Incentive_Audit':    ['Time','Code','Action','Actor','Before','After']
+  'Incentive_Audit':    ['Time','Code','Action','Actor','Before','After'],
+  'Distributor_Appointments': ['DistID','AppointedBy','AppointedDate','ApprovedDate','AgreementDate','Status','Notes','RecordedBy','RecordedAt']
 };
 var INC_STATUSES = ['Draft','Pending Approval','Scheduled','Active','Suspended','Expired','Withdrawn'];
 function incAdminOk_(pin){ return String(pin||'').trim() === (PropertiesService.getScriptProperties().getProperty('ADMIN_PIN') || '0000'); }
@@ -269,6 +287,48 @@ function incPaidOrders_(ss){ var m = {}, sh = ss.getSheetByName('Incentive_Payme
     if (st === 'paid' || (inv > 0 && paid >= inv)) m[oid] = true; else if (st === 'unpaid' || st === 'partial') delete m[oid]; }); return m; }
 function incDispatchDates_(ss){ var m = {}, sh = ss.getSheetByName('Dispatch_Details'); if (!sh || sh.getLastRow() < 2) return m;
   sh.getRange(2,1,sh.getLastRow()-1,Math.min(10, sh.getLastColumn())).getValues().forEach(function(r){ if (r[0] && r[8]) m[String(r[0])] = incD_(r[8]); }); return m; }
+// ── new-distributor appointments: one row per distributor (a distributor can be claimed by one employee only) ──
+function incNewDistributors_(ss, orders, dispatchDates){
+  var sh = ss.getSheetByName('Distributor_Appointments'); if (!sh || sh.getLastRow() < 2) return [];
+  var firstOrd = {}, firstDisp = {};
+  (orders || []).forEach(function(o){ var st = String(o.status||'').toLowerCase(); if (!o.distributor || st === 'cancelled' || st === 'rejected' || !o.date) return;
+    var d = o.distributor; if (!firstOrd[d] || o.date < firstOrd[d].date) firstOrd[d] = { date:o.date, orderId:o.orderId };
+    var dd = (dispatchDates && dispatchDates[o.orderId]) || ''; if (dd && (!firstDisp[d] || dd < firstDisp[d])) firstDisp[d] = dd; });
+  var firstVal = {}; Object.keys(firstOrd).forEach(function(d){ var t = 0; (orders||[]).forEach(function(o){ if (o.orderId === firstOrd[d].orderId && o.distributor === d) t += Number(o.value)||0; }); firstVal[d] = Math.round(t*100)/100; });
+  return sh.getRange(2,1,sh.getLastRow()-1,9).getValues().filter(function(r){ return r[0]; }).map(function(r){ var id = String(r[0]).trim();
+    return { distId:id, appointedBy:String(r[1]||'').trim(), appointedDate:incD_(r[2]) || '', approvedDate:incD_(r[3]) || '', agreementDate:incD_(r[4]) || '', status:String(r[5]||'Active'),
+      firstOrderDate:firstOrd[id] ? firstOrd[id].date : '', firstOrderValue:firstVal[id] || 0, firstDispatchDate:firstDisp[id] || '' }; });
+}
+function incAppointList(pin){
+  if (!incAdminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
+  var ss = SpreadsheetApp.openById(SHEET_ID), sh = ss.getSheetByName('Distributor_Appointments'), rows = sh && sh.getLastRow() > 1 ? sh.getRange(2,1,sh.getLastRow()-1,9).getValues() : [];
+  var known = {}; incLoadOrders_(ss).forEach(function(o){ if (o.distributor) known[o.distributor] = 1; });
+  return { ok:true, rows:rows.filter(function(r){return r[0];}).map(function(r){ return { distId:String(r[0]), appointedBy:String(r[1]||''), appointedDate:incD_(r[2])||'', approvedDate:incD_(r[3])||'', agreementDate:incD_(r[4])||'', status:String(r[5]||''), notes:String(r[6]||''), recordedBy:String(r[7]||'') }; }), distributorsWithOrders:Object.keys(known).sort() };
+}
+// Admin records "Distributor X was appointed by employee Y on date Z". One employee per distributor; a change needs a reason and is audited.
+function incAppointSave(pin, actor, a){
+  if (!incAdminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
+  if (!actor) return { ok:false, error:'Your name is required' };
+  if (!a || !String(a.distId||'').trim()) return { ok:false, error:'Distributor ID is required' };
+  if (!String(a.appointedBy||'').trim()) return { ok:false, error:'Choose the employee who appointed this distributor' };
+  var dt = function(x){ return x === undefined || x === null || x === '' || /^\d{4}-\d{2}-\d{2}$/.test(String(x)); };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(a.appointedDate||''))) return { ok:false, error:'Appointment date is required (yyyy-mm-dd)' };
+  if (!dt(a.approvedDate) || !dt(a.agreementDate)) return { ok:false, error:'Dates must look like yyyy-mm-dd' };
+  var status = String(a.status||'Active'); if (['Active','Withdrawn','Rejected'].indexOf(status) < 0) return { ok:false, error:'Status must be Active, Withdrawn or Rejected' };
+  return incLocked_(function(){
+    var ss = SpreadsheetApp.openById(SHEET_ID), sh = incEnsureTab_(ss, 'Distributor_Appointments'), id = String(a.distId).trim(), line = 0, before = null;
+    if (sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,9).getValues().forEach(function(r, i){ if (String(r[0]).trim() === id) { line = i + 2; before = r; } });
+    if (before && String(before[1]).trim() !== String(a.appointedBy).trim() && !String(a.reason||'').trim()) return { ok:false, error:'This distributor is already credited to ' + before[1] + '. To move the credit, give a reason.' };
+    var row = [id, String(a.appointedBy).trim(), a.appointedDate, a.approvedDate||'', a.agreementDate||'', status, a.notes||'', actor, new Date()];
+    if (line) sh.getRange(line,1,1,9).setValues([row]); else sh.appendRow(row);
+    incAudit_(ss, id, line ? 'APPOINTMENT_CHANGED' : 'APPOINTMENT_ADDED', actor, before ? JSON.stringify(before.slice(0,7)) : '', JSON.stringify(row.slice(0,7)) + (a.reason ? ' reason: ' + a.reason : ''));
+    return { ok:true, message: line ? 'Appointment updated' : 'Appointment recorded' };
+  });
+}
+// ── shared territory: split each order between the managers who cover its territory ──
+function incPartyTerritories_(ss){ var m = {}, sh = ss.getSheetByName('New_Parties'); if (!sh || sh.getLastRow() < 2) return m;
+  sh.getRange(2,1,sh.getLastRow()-1,7).getValues().forEach(function(r){ if (r[0]) m[String(r[0])] = String(r[6]||'').trim().toLowerCase(); }); return m; }
+
 function incNewRetailers_(ss){ var sh = ss.getSheetByName('New_Parties'); if (!sh || sh.getLastRow() < 2) return [];
   return sh.getRange(2,1,sh.getLastRow()-1,14).getValues().filter(function(r){return r[0];}).map(function(r){ return { buyerId:String(r[0]), addedBy:String(r[11]||'').trim(), addedAt:incD_(r[12]) || '', status:String(r[13]||'Active') }; }); }
 // first non-cancelled order value per retailer (used by "minimum first order" rules)
@@ -290,7 +350,7 @@ function incEmployees_(scheme){
 }
 
 // ── Team (ASM etc.) incentives. Who counts as a team member comes from the Org tabs (data, not code). ──
-// scope.team = { level:'ASM', mapping:'PERIOD_START'|'TRANSACTION_DATE', employees:'ALL'|[entityIds], memberLevel:'SM' }
+// scope.team = { level:'ASM', mapping:'PERIOD_START'|'TRANSACTION_DATE'|'TERRITORY_SHARE', employees:'ALL'|[entityIds], memberLevel:'SM' }
 // PERIOD_START: the team is whoever reported to the manager when the period began (frozen).
 // TRANSACTION_DATE: each order goes to whoever the salesman reported to ON THE ORDER DATE.
 // Every order has exactly one salesman and every salesman one manager per day, so no order is counted for two managers.
@@ -299,7 +359,7 @@ function incTeamEmployees_(ss, scheme, key, shared){
   if (typeof orgLoad_ !== 'function' || typeof OrgCore === 'undefined' || !ss.getSheetByName('Org_Entities')) return [];
   var range = IncentiveCore.periodRange(scheme.periodType, key); if (!range) return [];
   var org = orgLoad_(ss), level = String(tm.level || '').toUpperCase(), memberLevel = String(tm.memberLevel || 'SM').toUpperCase();
-  var sel = (tm.employees && tm.employees !== 'ALL') ? tm.employees : null, mapping = tm.mapping === 'TRANSACTION_DATE' ? 'TRANSACTION_DATE' : 'PERIOD_START';
+  var sel = (tm.employees && tm.employees !== 'ALL') ? tm.employees : null, mapping = (tm.mapping === 'TRANSACTION_DATE' || tm.mapping === 'TERRITORY_SHARE') ? tm.mapping : 'PERIOD_START';
   var heads = {};
   org.rows.forEach(function(r){ if (r.levelCode === level && r.active !== false && r.from <= range.to && (!r.to || r.to >= range.from)) { var h = heads[r.entityId]; if (!h || r.from < h.from) heads[r.entityId] = r; } });
   var targets = {}; (getSalesmen().salesmen || []).forEach(function(s){ targets[s.id] = Number(s.target) || 0; });
@@ -316,12 +376,41 @@ function incTeamEmployees_(ss, scheme, key, shared){
     var members = OrgCore.subtreeAt(org.rows, hid, asOf, memberLevel).map(function(eid){ return smOfEntity(eid, asOf); }).filter(Boolean);
     var memberSet = {}; members.forEach(function(m){ memberSet[m] = 1; });
     var orders = mapping === 'PERIOD_START' ? shared.orders.filter(function(o){ return memberSet[o.empId]; })
-                                            : shared.orders.filter(function(o){ return o.date && headAt(o.empId, o.date) === hid; });
+               : mapping === 'TERRITORY_SHARE' ? incShareOrders_(org, shared, hid)
+                                               : shared.orders.filter(function(o){ return o.date && headAt(o.empId, o.date) === hid; });
     var target = 0; members.forEach(function(m){ target += targets[m] || 0; });
     out.push({ id:hid, name:heads[hid].name, territory:'', distributor:'', target:target, team:true, members:members, _orders:orders });
   });
   return out;
 }
+// Territory-share attribution: an order's retailer sits in a territory; the territory (or the nearest area above it that has
+// coverage on the order date) is shared between managers by percentage. Each manager gets that percentage of the order's value and
+// quantity, so the money across managers never adds up to more than 100% of the order. Orders without a covered territory go to nobody.
+// Count metrics (orders, retailers billed) count the order once for every manager who holds a share of it.
+function incShareOrders_(org, shared, hid){
+  var byName = {}; org.geo.forEach(function(g){ var k = String(g.name||'').trim().toLowerCase(); if (k && !byName[k]) byName[k] = g.geoId; });
+  var parentOf = function(geoId, date){ var r = null; org.geo.forEach(function(g){ if (g.geoId === geoId && OrgCore.activeAt(g, date)) r = g; }); return r; };
+  var memo = {}, shareFor = function(buyerId, date){
+    var ck = buyerId + '|' + date; if (memo[ck] !== undefined) return memo[ck];
+    var t = (shared.partyTerr || {})[buyerId], cur = t ? byName[t] : '', guard = 0, out = 0;
+    while (cur && guard++ < 50) {
+      var cov = OrgCore.coverageAt(org.coverage, cur, date);
+      if (cov.length) { cov.forEach(function(c){ if (c.entityId === hid) out = Math.max(0, Math.min(1, c.share / 100)); }); break; }
+      var g = parentOf(cur, date); cur = g ? g.parentId : '';
+    }
+    return memo[ck] = out;
+  };
+  var res = [];
+  shared.orders.forEach(function(o){ if (!o.date) return; var f = shareFor(o.buyerId, o.date); if (f > 0) res.push(Object.assign({}, o, { qty:o.qty * f, value:o.value * f, shareFactor:f })); });
+  return res;
+}
+function incEnsureTab_(ss, name){
+  var sh = ss.getSheetByName(name); if (sh) return sh;
+  sh = ss.insertSheet(name); sh.getRange(1,1,1,INC_TABS[name].length).setValues([INC_TABS[name]]).setFontWeight('bold'); sh.setFrozenRows(1);
+  if (name === 'Distributor_Appointments') [1,2,3,4,5].forEach(function(c){ sh.getRange(1,c,Math.max(sh.getMaxRows(),2),1).setNumberFormat('@'); });
+  return sh;
+}
+
 function incTarget_(ss, scheme, emp, periodKey){
   var t = incRows_(ss,'Incentive_Targets').filter(function(r){ return r[0] === scheme.code && r[1] === emp.id && String(r[2]) === periodKey; })[0];
   if (t) return Number(t[3]) || 0;
@@ -333,17 +422,17 @@ function incDefErrors_(scheme){
   if (!IncentiveCore.periodRange(scheme.periodType, IncentiveCore.periodKeyFor(scheme.periodType, scheme.start || incToday_()) || 'x') && scheme.periodType !== 'CUSTOM') errs.push('Period type "' + scheme.periodType + '" is not valid');
   if (['BOOKED','ACCEPTED','DISPATCHED'].indexOf(scheme.basis) < 0) errs.push('Measurement basis "' + scheme.basis + '" is not supported yet (use BOOKED, ACCEPTED or DISPATCHED)');
   if (scheme.start && scheme.end && scheme.start > scheme.end) errs.push('End date is before the start date');
-  var tm = scheme.scope && scheme.scope.team; if (tm) { if (!String(tm.level || '').trim()) errs.push('Choose which management level receives this team incentive'); if (tm.mapping && ['PERIOD_START','TRANSACTION_DATE'].indexOf(tm.mapping) < 0) errs.push('Team mapping must be PERIOD_START or TRANSACTION_DATE'); }
+  var tm = scheme.scope && scheme.scope.team; if (tm) { if (!String(tm.level || '').trim()) errs.push('Choose which management level receives this team incentive'); if (tm.mapping && ['PERIOD_START','TRANSACTION_DATE','TERRITORY_SHARE'].indexOf(tm.mapping) < 0) errs.push('Team mapping must be PERIOD_START or TRANSACTION_DATE'); }
   return errs;
 }
 function incCalcOne_(ss, scheme, emp, periodKey, shared){
   var range = IncentiveCore.periodRange(scheme.periodType, periodKey); if (!range) throw new Error('Invalid period ' + periodKey);
   var orders = emp._orders || shared.orders.filter(function(o){ return o.empId === emp.id; });
   var facts = IncentiveCore.buildFacts(orders, scheme.basis, range, shared.products, shared.units, shared.dispatch, { acceptedDates:shared.acceptedDates, acceptedQty:shared.acceptedQty, paidOrders:shared.paidOrders, paymentRule:(scheme.definition && scheme.definition.paymentRule) || 'ANY' });
-  var res = IncentiveCore.run(scheme.definition, facts, { empId:emp.id, range:range, target:incTarget_(ss, scheme, emp, periodKey), newRetailers:shared.newRet, firstOrderValue:shared.firstOrder });
+  var res = IncentiveCore.run(scheme.definition, facts, { empId:emp.id, range:range, target:incTarget_(ss, scheme, emp, periodKey), newRetailers:shared.newRet, firstOrderValue:shared.firstOrder, newDistributors:shared.newDist, members:emp.members });
   return { res:res, facts:facts, range:range };
 }
-function incShared_(ss){ var orders = incLoadOrders_(ss), si = incStatusInfo_(ss); return { orders:orders, products:incLoadProducts_(ss), units:incLoadUnits_(ss), dispatch:incDispatchDates_(ss), newRet:incNewRetailers_(ss), firstOrder:incFirstOrderValue_(orders), acceptedDates:si.acceptedDates, acceptedQty:si.acceptedQty, paidOrders:incPaidOrders_(ss) }; }
+function incShared_(ss){ var orders = incLoadOrders_(ss), si = incStatusInfo_(ss); return { orders:orders, products:incLoadProducts_(ss), units:incLoadUnits_(ss), dispatch:incDispatchDates_(ss), newRet:incNewRetailers_(ss), newDist:incNewDistributors_(ss, orders, incDispatchDates_(ss)), partyTerr:incPartyTerritories_(ss), firstOrder:incFirstOrderValue_(orders), acceptedDates:si.acceptedDates, acceptedQty:si.acceptedQty, paidOrders:incPaidOrders_(ss) }; }
 
 // ── endpoints ──
 function incList(pin){
@@ -464,14 +553,15 @@ function incMyDashboard(smId, pin, periodKey){
   var v = verifyPin(smId, pin, 'sm'); if (!v || !v.ok) return { ok:false, error:'Incorrect PIN' };
   var ss = SpreadsheetApp.openById(SHEET_ID); if (!ss.getSheetByName('Incentive_Schemes')) return { ok:true, incentives:[], total:0, asOf:new Date().toISOString() };
   var emp = (getSalesmen().salesmen || []).filter(function(s){ return s.id === smId; })[0]; if (!emp) return { ok:false, error:'Salesman not found' };
-  var shared = incShared_(ss), out = [], total = 0, today = incToday_();
+  var shared = incShared_(ss), out = [], total = 0, today = incToday_(), payMap = typeof incPayoutMap_ === 'function' ? incPayoutMap_(ss) : {}, adjMap = typeof incAdjSums_ === 'function' ? incAdjSums_(ss) : {};
   incLoadSchemes_(ss).filter(function(s){ return s.status === 'Active' && (!s.start || s.start <= today) && (!s.end || s.end >= today); }).forEach(function(s){
     if (!incEmployees_(s).some(function(e){ return e.id === smId; })) return;
     var key = periodKey || IncentiveCore.periodKeyFor(s.periodType, today), c = incCalcOne_(ss, s, emp, key, shared);
     total += c.res.amount;
     var stored = incRows_(ss,'Incentive_Results').filter(function(r){ return r[0] === s.code + '|' + smId + '|' + key; })[0];
+    var view = (stored && typeof incResultView_ === 'function') ? incResultView_(stored, {}, payMap, adjMap) : null;
     out.push({ code:s.code, name:s.name, description:s.description, period:key, from:c.range.from, to:c.range.to, basis:s.basis, paymentRule:(s.definition && s.definition.paymentRule) || 'ANY',
-      status: stored ? String(stored[10]) : 'ESTIMATED', estimated:c.res.amount, stored: stored ? { amount:Number(stored[8])||0, status:String(stored[10]), calcAt:String(stored[11]) } : null,
+      status: stored ? String(stored[10]) : 'ESTIMATED', estimated:c.res.amount, stored: stored ? { amount:Number(stored[8])||0, status:String(stored[10]), calcAt:String(stored[11]), approved:view ? view.approved : 0, adjustments:view ? view.adjustments : 0, net:view ? view.net : 0, paid:view ? view.paid : 0, pending:view ? view.pending : 0, payDate:view ? view.payDate : '', payRef:view ? view.payRef : '' } : null,
       metrics:c.res.metrics, defs:s.definition.metrics, next:c.res.next, explanation:c.res.explanation, capped:c.res.capped, transactions:c.facts.length });
   });
   return { ok:true, incentives:out, total:IncentiveCore.r2(total), asOf:new Date().toISOString(), note:'Estimated from your orders. Final amount is verified by Admin.' };

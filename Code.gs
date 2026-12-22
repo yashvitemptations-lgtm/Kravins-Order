@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION='2026.12.22-dev6';   // bump on every deployment; pages compare against this
+var APP_VERSION='2026.12.22-dev7';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -59,6 +59,7 @@ function doGet(e) {
     if      (p.action === 'dashboard')    r = getDashboard(p.smId, p.month, p.year, p.dateFrom, p.dateTo);
     else if (p.action === 'orders')       r = getOrders(p.smId, p.distId);
     else if (p.action === 'auditLog')     r = distAuditLog(p.orderId);
+    else if (p.action === 'distPaid')     r = distPaidList(p.distId);
     else if (p.action === 'products')     r = getProducts();
     else if (p.action === 'salesmen')     r = getSalesmen();
     else if (p.action === 'distributors') r = getDistributors();
@@ -95,6 +96,12 @@ function doPost(e) {
     else if (b.action === 'saveDispatch')      r = distSaveDispatch(b, false);
     else if (b.action === 'updateDispatch')    r = distSaveDispatch(b, true);
     else if (b.action === 'distCancelOrder')   r = distCancelOrderOp(b);
+    else if (b.action === 'distMarkPaid')      r = distMarkPaid(b);
+    else if (b.action === 'incAppointList')    r = incAppointList(b.pin);
+    else if (b.action === 'incAppointSave')    r = incAppointSave(b.pin, b.actor, b.appointment);
+    else if (b.action === 'orgSetAccess')      r = orgSetAccess(b.pin, b.actor, b.entityId, b.newPin, b.active);
+    else if (b.action === 'mgrDashboard')      r = mgrDashboard(b.entityId, b.pin, b.period);
+    else if (b.action === 'mgrLogin')          r = mgrLogin(b.entityId, b.pin);
     else if (b.action === 'incList')           r = incList(b.pin);
     else if (b.action === 'incSave')           r = incSave(b.pin, b.actor, b.scheme);
     else if (b.action === 'incSetStatus')      r = incSetStatus(b.pin, b.actor, b.code, b.status);

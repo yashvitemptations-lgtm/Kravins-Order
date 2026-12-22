@@ -19,11 +19,11 @@ function mkEnv(){
     SpreadsheetApp:{openById:()=>ss,flush(){}},
     PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]===undefined?null:props[k]})},
     LockService:{getScriptLock:()=>({tryLock:()=>{if(locked)return false;locked=true;return true;},releaseLock:()=>{locked=false;}})},
-    Utilities:{getUuid:()=>'u'+Math.random().toString(36).slice(2),
+    Utilities:{getUuid:()=>'u'+Math.random().toString(36).slice(2),DigestAlgorithm:{SHA_256:'sha256'},computeDigest:(a,t)=>Array.from(require('crypto').createHash('sha256').update(t).digest()),base64Encode:b=>Buffer.from(b).toString('base64'),
       formatDate:(dt,tz,f)=>{const t=new Date(dt.getTime()+330*60000);const y=t.getUTCFullYear(),m=pad(t.getUTCMonth()+1),dd=pad(t.getUTCDate());
         return f==='yyyy-MM-dd'?`${y}-${m}-${dd}`:f==='yyyy-MM'?`${y}-${m}`:f==='HH:mm:ss'?`${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}:${pad(t.getUTCSeconds())}`:`${y}-${m}-${dd}`;}}});
-  vm.runInContext(fs.readFileSync(__dirname+'/../Code.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../SchemeEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../IncentiveEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../IncentiveWorkflow.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../OrgStructure.gs','utf8')+
-   ';this.X={setupIncentiveSheets,incList,incSave,incSetStatus,incSimulate,incCalculate,incResults,incMyDashboard,submitOrderV2,cancelOrderV2,setupSchemeSheets,getOrderSchemes,schemePreview,schemeList,schemeSave,schemeSetStatus,schemeDuplicate,schemeAudit,schemeReport,distBenefits,dispatchBenefit,schemeSimulate,incWfList,incWfAct,incAdjust,incPeriod,incStatement,incLiability,setupOrgSheets,orgAddEntity,orgMoveEntity};',ctx);
+  vm.runInContext(fs.readFileSync(__dirname+'/../Code.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../SchemeEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../IncentiveEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../IncentiveWorkflow.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../OrgStructure.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../DistributorOps.gs','utf8')+
+   ';this.X={orgEndCoverage,incAppointList,incAppointSave,orgSetAccess,mgrDashboard,mgrLogin,distMarkPaid,distPaidList,orgSaveGeo,orgSetCoverage,setupIncentiveSheets,incList,incSave,incSetStatus,incSimulate,incCalculate,incResults,incMyDashboard,submitOrderV2,cancelOrderV2,setupSchemeSheets,getOrderSchemes,schemePreview,schemeList,schemeSave,schemeSetStatus,schemeDuplicate,schemeAudit,schemeReport,distBenefits,dispatchBenefit,schemeSimulate,incWfList,incWfAct,incAdjust,incPeriod,incStatement,incLiability,setupOrgSheets,orgAddEntity,orgMoveEntity};',ctx);
   ctx.verifyPin=(id,pin,role)=> role==='sm' ? (pin==='9999'?{ok:true,id}:{ok:false}) : role==='dist' && ((id==='D001'&&pin==='1111')||(id==='D002'&&pin==='2222')) ? {ok:true,id,name:'Dist '+id} : {ok:false,error:'Incorrect PIN'};
   const X=ctx.X;
   const SM=mkSheet('Master_Salesmen');sheets['Master_Salesmen']=SM;
@@ -159,4 +159,79 @@ T('team: a salesman moved to another ASM mid-period; the chosen mapping decides 
  assert.strictEqual(frozen.a1+frozen.a2,byDate.a1+byDate.a2,'nothing counted twice or lost');});
 T('team: target can be the sum of the team members targets',()=>{const e=mkOrg();const d={metrics:{t:{type:'TARGET_PCT',of:'SALES_VALUE'}},benefits:[{type:'SLAB_FIXED',metric:'t',slabs:[{from:1,value:100}]}]};
  const s=ok(e.X.incSimulate(P,teamSch({targetSource:'TEAM_SUM',definition:d}),'ASM1','2026-12'));assert.strictEqual(s.results[0].metrics.t,1.2);});
+
+// ───────── distributor "Mark as paid" ─────────
+const paidDef=(rule)=>({metrics:{s:{type:'SALES_VALUE'}},paymentRule:rule,benefits:[{type:'SLAB_FIXED',metric:'s',slabs:[{from:1000,value:100},{from:10000,value:900}]}]});
+const mkPaid=()=>{const e=mkEnv();e.line('O1','2026-12-03','Accepted','SMABD1','R1','KCTM01B006',10,12000);e.line('O2','2026-12-04','Pending','SMABD1','R2','KCTM01B006',10,6000);
+ e.line('O3','2026-12-05','Dispatched','SMABD1','R3','KCTM01B006',10,3000);return e;};
+const mark=(e,o,pin='1111',paid=true,dist='D001')=>e.X.distMarkPaid({orderId:o,distId:dist,pin,paid});
+T('mark paid: PIN checked, only accepted/dispatched orders, own orders only, undo works, logged',()=>{const e=mkPaid();
+ bad(mark(e,'O1','0000'),/PIN/);bad(mark(e,'O2'),/only an accepted or dispatched/);bad(e.X.distMarkPaid({orderId:'O1',distId:'D002',pin:'2222'}),/different distributor/);bad(mark(e,'NOPE'),/not found/);
+ const r=ok(mark(e,'O1'));assert.strictEqual(r.amount,12000);const row=e.sheets['Incentive_Payments'].d[1];assert.strictEqual(row[5],'Paid');assert.strictEqual(row[3],12000);
+ ok(mark(e,'O1'));assert.strictEqual(e.sheets['Incentive_Payments'].d.length,2,'pressing twice does not add a second row');
+ assert.strictEqual(ok(e.X.distPaidList('D001')).paid.O1,true);ok(mark(e,'O1','1111',false));assert.strictEqual(e.sheets['Incentive_Payments'].d[1][5],'Unpaid');assert.strictEqual(ok(e.X.distPaidList('D001')).paid.O1,false);
+ assert.ok(e.sheets['Order_Status_Log'].d.slice(1).some(r=>r[1]==='Marked paid'));});
+T('paid-only rule: incentive counts only bills the distributor marked paid; default rule counts everything; undo removes the bill',()=>{const e=mkPaid();
+ ok(e.X.incSave(P,A,sch({definition:paidDef('FULLY_PAID')})));ok(e.X.incSave(P,A,sch({name:'All bills',definition:paidDef('ANY')})));ok(e.X.incSetStatus(P,A,'INC001','Active'));ok(e.X.incSetStatus(P,A,'INC002','Active'));
+ const amt=(c)=>{ok(e.X.incCalculate(P,A,c,'2026-12'));return ok(e.X.incResults(P,c,'2026-12')).results.find(x=>x.empId==='SMABD1').amount;};
+ assert.strictEqual(amt('INC001'),0,'nothing paid yet');assert.strictEqual(amt('INC002'),900,'default rule: 12000+3000 booked (pending order excluded? no - 21000) -> top slab');
+ ok(mark(e,'O1'));assert.strictEqual(amt('INC001'),900,'O1 (12000) paid');ok(mark(e,'O1','1111',false));assert.strictEqual(amt('INC001'),0,'undo takes it back out');});
+
+// ───────── new-distributor appointment incentives ─────────
+const ndDef=(o={})=>({metrics:{d:Object.assign({type:'NEW_DISTRIBUTORS',require:['APPROVED','FIRST_ORDER'],minFirstOrder:5000},o)},benefits:[{type:'SLAB_FIXED',metric:'d',slabs:[{from:1,value:1000},{from:2,value:2500}]}]});
+const appt=(e,o={})=>e.X.incAppointSave(P,A,Object.assign({distId:'D001',appointedBy:'SMABD1',appointedDate:'2026-12-02',approvedDate:'2026-12-05',status:'Active'},o));
+const ndAmt=(e,sm='SMABD1',code='INC001')=>{ok(e.X.incCalculate(P,A,code,'2026-12'));return ok(e.X.incResults(P,code,'2026-12')).results.find(x=>x.empId===sm).amount;};
+const mkND=()=>{const e=mkEnv();e.line('O1','2026-12-03','Pending','SMABD2','R1','KCTM01B006',10,12000);e.line('O5','2026-12-06','Pending','SMABD1','R5','KCTM01B006',10,9000,'D002');
+ ok(e.X.incSave(P,A,sch({definition:ndDef()})));ok(e.X.incSetStatus(P,A,'INC001','Active'));return e;};
+T('new distributor: counts only when every required condition is met, in the month it first qualifies',()=>{const e=mkND();
+ ok(appt(e,{approvedDate:''}));assert.strictEqual(ndAmt(e),0,'not approved yet');ok(appt(e));assert.strictEqual(ndAmt(e),1000,'approved 5 Dec, first order 3 Dec (12000>=5000)');
+ ok(appt(e,{approvedDate:'2027-01-04'}));assert.strictEqual(ndAmt(e),0,'qualifies only in January, not December');});
+T('new distributor: minimum first order, withdrawn/rejected never count, one claim per distributor',()=>{const e=mkND();
+ const redef=(d)=>{ok(e.X.incSetStatus(P,A,'INC001','Suspended'));ok(e.X.incSave(P,A,sch({code:'INC001',definition:d})));ok(e.X.incSetStatus(P,A,'INC001','Active'));};
+ redef(ndDef({minFirstOrder:20000}));ok(appt(e));assert.strictEqual(ndAmt(e),0,'first order 12000 is below 20000');
+ redef(ndDef({minFirstOrder:5000}));assert.strictEqual(ndAmt(e),1000);
+ ok(appt(e,{status:'Withdrawn'}));assert.strictEqual(ndAmt(e),0);ok(appt(e,{status:'Active'}));ok(appt(e,{distId:'D002',approvedDate:'2026-12-06'}));assert.strictEqual(ndAmt(e),2500,'two distributors -> second slab');
+ bad(appt(e,{appointedBy:'SMABD2'}),/already credited to SMABD1/);assert.strictEqual(e.sheets['Distributor_Appointments'].d.length,3,'no duplicate rows');});
+T('new distributor: moving the credit needs a reason, then only the new employee gets it; audited',()=>{const e=mkND();ok(appt(e));assert.strictEqual(ndAmt(e,'SMABD1'),1000);
+ ok(appt(e,{appointedBy:'SMABD2',reason:'Territory handed over'}));assert.strictEqual(ndAmt(e,'SMABD1'),0);assert.strictEqual(ndAmt(e,'SMABD2'),1000);
+ assert.ok(e.sheets['Incentive_Audit'].d.some(r=>r[2]==='APPOINTMENT_CHANGED'));bad(e.X.incAppointSave('x',A,{}),/PIN/);bad(appt(e,{appointedDate:'soon'}),/Appointment date/);bad(appt(e,{appointedBy:''}),/Choose the employee/);});
+T('new distributor: a manager is credited for appointments by anyone in the team, counted once',()=>{const e=mkOrg();
+ e.line('O3','2026-12-05','Pending','SMABD1','R3','KCTM01B006',10,9000,'D009');ok(appt(e,{distId:'D009',appointedBy:'SMABD1'}));ok(appt(e,{distId:'D010',appointedBy:'SMABD2',approvedDate:'2026-12-06'}));
+ const d=ndDef({require:['APPROVED'],minFirstOrder:0});ok(e.X.incSave(P,A,teamSch({definition:d})));ok(e.X.incSetStatus(P,A,'INC001','Active'));
+ assert.strictEqual(ndAmt(e,'ASM1'),2500,'two distributors appointed by two different salesmen of ASM1 -> second slab');assert.strictEqual(ok(e.X.incResults(P,'INC001','2026-12')).results.filter(x=>x.empId==='ASM2')[0].amount,0);});
+
+// ───────── shared territories between managers ─────────
+const mkShare=()=>{const e=mkOrg();const w=ok(e.X.orgSaveGeo(P,A,{name:'West',levelCode:'REGION'}));const a=ok(e.X.orgSaveGeo(P,A,{name:'Ahmedabad',levelCode:'AREA',parentId:w.geoId}));
+ const t=ok(e.X.orgSaveGeo(P,A,{name:'Maninagar',levelCode:'TERRITORY',parentId:a.geoId}));ok(e.X.orgSetCoverage(P,A,{entityId:'ASM1',geoId:a.geoId,share:60,from:'2026-01-01'}));ok(e.X.orgSetCoverage(P,A,{entityId:'ASM2',geoId:a.geoId,share:40,from:'2026-01-01'}));
+ const NP=e.sheets['New_Parties'];NP.d.push(['R1','Shop One','','','','','Maninagar']);NP.d.push(['R2','Shop Two','','','','','Surat']);return {e,w,a,t};};
+const shareDef={metrics:{s:{type:'SALES_VALUE'}},benefits:[{type:'SLAB_FIXED',metric:'s',slabs:[{from:1000,value:100}]}]};
+const shSim=(e,m)=>{const r=ok(e.X.incSimulate(P,teamSch({scope:{team:{level:'ASM',mapping:m}},definition:shareDef}),'','2026-12')).results;return id=>(r.find(x=>x.empId===id)||{metrics:{s:0}}).metrics.s;};
+T('shared territory: an order is split 60/40 between the two managers; the money adds up to the order, never more',()=>{const {e}=mkShare();
+ const g=shSim(e,'TERRITORY_SHARE');assert.strictEqual(g('ASM1'),7200);assert.strictEqual(g('ASM2'),4800);assert.strictEqual(g('ASM1')+g('ASM2'),12000,'O1 only; O2 (Surat) has no covered territory and goes to nobody');});
+T('shared territory: coverage found on the territory itself first, history respected, ended shares stop counting',()=>{const {e,t}=mkShare();
+ ok(e.X.orgSetCoverage(P,A,{entityId:'ASM2',geoId:t.geoId,share:100,from:'2026-12-01'}));let g=shSim(e,'TERRITORY_SHARE');assert.strictEqual(g('ASM2'),12000,'territory-level coverage overrides the area');assert.strictEqual(g('ASM1'),0);
+ ok(e.X.orgEndCoverage(P,A,e.sheets['Org_Coverage'].d[e.sheets['Org_Coverage'].d.length-1][0],'2026-12-02'));g=shSim(e,'TERRITORY_SHARE');assert.strictEqual(g('ASM1'),7200,'after the territory-level row ended on 2 Dec, the 3 Dec order falls back to the area split');});
+T('shared territory: other mappings are unchanged by the new option',()=>{const {e}=mkShare();const a=shSim(e,'PERIOD_START');assert.strictEqual(a('ASM1'),18000);assert.strictEqual(a('ASM2'),0);});
+
+// ───────── ASM dashboard and salesman status view ─────────
+const mkMgr=()=>{const e=mkOrg();ok(e.X.incSave(P,A,teamSch()));ok(e.X.incSetStatus(P,A,'INC001','Active'));e.sheets['Master_Salesmen'].d[1][4]=100000;return e;};
+T('manager access: PIN set by admin, stored only as a hash, wrong PIN refused, salesmen cannot be given manager access',()=>{const e=mkMgr();
+ bad(e.X.orgSetAccess('x',A,'ASM1','1234'),/admin PIN/);bad(e.X.orgSetAccess(P,A,'ASM1','12'),/4 to 8 digits/);bad(e.X.orgSetAccess(P,A,'S1','1234'),/own console/);bad(e.X.orgSetAccess(P,A,'GHOST','1234'),/No such person/);
+ ok(e.X.orgSetAccess(P,A,'ASM1','4321'));assert.ok(!JSON.stringify(e.sheets['Org_Access'].d).includes('4321'),'PIN never stored as text');
+ assert.strictEqual(ok(e.X.mgrLogin('ASM1','4321')).name,'Ravi ASM');bad(e.X.mgrLogin('ASM1','0000'),/Incorrect/);bad(e.X.mgrLogin('ASM2','4321'),/Incorrect/);
+ ok(e.X.orgSetAccess(P,A,'ASM1','','No'));bad(e.X.mgrLogin('ASM1','4321'),/Incorrect/);});
+T('ASM dashboard: team sales, per-salesman, products, new retailers, own incentive with next slab; sees only own team',()=>{const e=mkMgr();ok(e.X.orgSetAccess(P,A,'ASM1','4321'));ok(e.X.orgSetAccess(P,A,'ASM2','8765'));
+ e.sheets['New_Parties'].d.push(['R1','x','','','','','','','','','','SMABD1','2026-12-04 10:00','Active']);
+ const d=ok(e.X.mgrDashboard('ASM1','4321','2026-12'));assert.strictEqual(d.summary.sales,18000);assert.strictEqual(d.summary.salesmen,2);assert.strictEqual(d.summary.orders,2);assert.strictEqual(d.summary.newRetailers,1);
+ assert.deepStrictEqual(d.team.map(x=>[x.id,x.sales]),[['SMABD1',12000],['SMABD2',6000]]);assert.strictEqual(d.products[0].value,18000);
+ assert.strictEqual(d.incentives.length,1);assert.strictEqual(d.incentives[0].estimated,1500);assert.strictEqual(d.incentives[0].status,'ESTIMATED');assert.ok(d.incentives[0].next);assert.strictEqual(d.estimatedTotal,1500);
+ const o=ok(e.X.mgrDashboard('ASM2','8765','2026-12'));assert.strictEqual(o.summary.sales,0);assert.strictEqual(o.summary.salesmen,0);assert.strictEqual(o.incentives[0].estimated,0);
+ bad(e.X.mgrDashboard('ASM1','8765','2026-12'),/Incorrect/);});
+T('ASM dashboard shows Approved / Paid status and amounts after the workflow runs',()=>{const e=mkMgr();ok(e.X.orgSetAccess(P,A,'ASM1','4321'));ok(e.X.incCalculate(P,A,'INC001','2026-12'));
+ const K='INC001|ASM1|2026-12';['verify','submit'].forEach(a=>ok(act(e,a,[K])));ok(act(e,'approve',[K],'Boss'));ok(act(e,'payable',[K]));ok(e.X.incAdjust(P,A,K,-100,'return'));
+ ok(act(e,'pay',[K],'Ops',{payDate:'2026-12-31',reference:'UTR9'}));const i=ok(e.X.mgrDashboard('ASM1','4321','2026-12')).incentives[0];
+ assert.strictEqual(i.status,'PAID');assert.strictEqual(i.stored.approved,1500);assert.strictEqual(i.stored.adjustments,-100);assert.strictEqual(i.stored.paid,1400);assert.strictEqual(i.stored.payRef,'UTR9');});
+T('salesman dashboard carries approved / adjusted / paid amounts and the pay reference',()=>{const e=mkCalc();toStatus(e,'PAID');ok(e.X.incAdjust(P,A,K1,-100,'return'));
+ const s=ok(e.X.incMyDashboard('SMABD1','9999','2026-12')).incentives[0];assert.strictEqual(s.stored.status,'PAID');assert.strictEqual(s.stored.approved,800);assert.strictEqual(s.stored.adjustments,-100);assert.strictEqual(s.stored.net,700);assert.strictEqual(s.stored.payRef.length>0,true);
+ const e2=mkCalc();const s2=ok(e2.X.incMyDashboard('SMABD1','9999','2026-12')).incentives[0];assert.strictEqual(s2.stored.approved,0);assert.strictEqual(s2.stored.paid,0);});
 console.log('\n'+n+' incentive glue tests passed');
