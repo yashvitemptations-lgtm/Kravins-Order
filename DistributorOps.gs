@@ -115,3 +115,31 @@ function distPaidList(distId){
   if (sh && sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,8).getValues().forEach(function(r){ if (r[0]) out[String(r[0])] = String(r[5]||'') === 'Paid'; });
   return { ok:true, paid:out };
 }
+
+// ── Super Stockist view. A Super Stockist logs in to the SAME distributor console with his own distributor ID: orders addressed to him
+// are accepted / dispatched / marked paid exactly like any distributor's. This extra call lets him also SEE (read-only) the orders placed on
+// the distributors and sub-distributors below him in the Org structure. Nothing here changes any order.
+function dopsNetworkOf_(ss, distId){
+  if (!ss.getSheetByName('Org_Entities') || typeof orgLoad_ !== 'function') return null;
+  var org = orgLoad_(ss), today = orgToday_(), id = String(distId||'').trim();
+  var me = org.rows.filter(function(r){ return r.linkType === 'DISTRIBUTOR' && r.linkId === id && OrgCore.activeAt(r, today); })[0]; if (!me) return null;
+  var members = {};
+  OrgCore.subtreeAt(org.rows, me.entityId, today).forEach(function(eid){ var r = OrgCore.rowAt(org.rows, eid, today); if (r && r.linkType === 'DISTRIBUTOR' && r.linkId && r.linkId !== id) members[r.linkId] = { id:r.linkId, name:r.name, level:r.levelCode, orders:0, pending:0, value:0 }; });
+  return Object.keys(members).length ? { me:me, members:members } : null;
+}
+// Flag only (no business data): lets the page decide whether to show the Network tab.
+function distIsSS(distId){ var n = dopsNetworkOf_(SpreadsheetApp.openById(SHEET_ID), distId); return { ok:true, isSuperStockist:!!n }; }
+function distNetwork(distId, pin){
+  var v = verifyPin(String(distId||''), String(pin||''), 'dist'); if (!v || !v.ok) return { ok:false, error:'Incorrect PIN' };
+  var ss = SpreadsheetApp.openById(SHEET_ID), id = String(distId).trim(), net = dopsNetworkOf_(ss, id);
+  if (!net) return { ok:true, isSuperStockist:false };
+  var me = net.me, members = net.members;
+  var sh = ss.getSheetByName(TAB_ORDERS), byOrder = {}, order = [];
+  if (sh && sh.getLastRow() > 1) sh.getRange(2,1,sh.getLastRow()-1,20).getValues().forEach(function(r){
+    var oid = String(r[0]||''), d = String(r[19]||'').trim(); if (!oid || !members[d]) return;
+    var o = byOrder[oid]; if (!o) { o = byOrder[oid] = { orderId:oid, date:(r[1] instanceof Date ? Utilities.formatDate(r[1],'Asia/Kolkata','yyyy-MM-dd') : String(r[1]||'').slice(0,10)), status:String(r[3]||''), distId:d, distName:members[d].name, salesman:String(r[5]||''), buyer:String(r[7]||''), total:0 }; order.push(o); }
+    o.total += Number(r[14]) || 0; });
+  order.forEach(function(o){ o.total = Math.round(o.total*100)/100; var m = members[o.distId]; m.orders++; if (o.status === 'Pending') m.pending++; if (o.status !== 'Cancelled' && o.status !== 'Rejected') m.value += o.total; });
+  order.sort(function(a,b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
+  return { ok:true, isSuperStockist:true, me:{ id:id, name:me.name, entityId:me.entityId }, members:Object.keys(members).map(function(k){ var m = members[k]; m.value = Math.round(m.value*100)/100; return m; }), orders:order.slice(0, 400), asOf:new Date().toISOString() };
+}

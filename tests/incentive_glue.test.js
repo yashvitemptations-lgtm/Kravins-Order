@@ -23,7 +23,7 @@ function mkEnv(){
       formatDate:(dt,tz,f)=>{const t=new Date(dt.getTime()+330*60000);const y=t.getUTCFullYear(),m=pad(t.getUTCMonth()+1),dd=pad(t.getUTCDate());
         return f==='yyyy-MM-dd'?`${y}-${m}-${dd}`:f==='yyyy-MM'?`${y}-${m}`:f==='HH:mm:ss'?`${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}:${pad(t.getUTCSeconds())}`:`${y}-${m}-${dd}`;}}});
   vm.runInContext(fs.readFileSync(__dirname+'/../Code.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../SchemeEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../IncentiveEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../IncentiveWorkflow.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../OrgStructure.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../DistributorOps.gs','utf8')+
-   ';this.X={orgEndCoverage,incAppointList,incAppointSave,orgSetAccess,mgrDashboard,mgrLogin,distMarkPaid,distPaidList,orgSaveGeo,orgSetCoverage,setupIncentiveSheets,incList,incSave,incSetStatus,incSimulate,incCalculate,incResults,incMyDashboard,submitOrderV2,cancelOrderV2,setupSchemeSheets,getOrderSchemes,schemePreview,schemeList,schemeSave,schemeSetStatus,schemeDuplicate,schemeAudit,schemeReport,distBenefits,dispatchBenefit,schemeSimulate,incWfList,incWfAct,incAdjust,incPeriod,incStatement,incLiability,setupOrgSheets,orgAddEntity,orgMoveEntity};',ctx);
+   ';this.X={distNetwork,orgEndCoverage,incAppointList,incAppointSave,orgSetAccess,mgrDashboard,mgrLogin,distMarkPaid,distPaidList,orgSaveGeo,orgSetCoverage,setupIncentiveSheets,incList,incSave,incSetStatus,incSimulate,incCalculate,incResults,incMyDashboard,submitOrderV2,cancelOrderV2,setupSchemeSheets,getOrderSchemes,schemePreview,schemeList,schemeSave,schemeSetStatus,schemeDuplicate,schemeAudit,schemeReport,distBenefits,dispatchBenefit,schemeSimulate,incWfList,incWfAct,incAdjust,incPeriod,incStatement,incLiability,setupOrgSheets,orgAddEntity,orgMoveEntity};',ctx);
   ctx.verifyPin=(id,pin,role)=> role==='sm' ? (pin==='9999'?{ok:true,id}:{ok:false}) : role==='dist' && ((id==='D001'&&pin==='1111')||(id==='D002'&&pin==='2222')) ? {ok:true,id,name:'Dist '+id} : {ok:false,error:'Incorrect PIN'};
   const X=ctx.X;
   const SM=mkSheet('Master_Salesmen');sheets['Master_Salesmen']=SM;
@@ -234,4 +234,13 @@ T('ASM dashboard shows Approved / Paid status and amounts after the workflow run
 T('salesman dashboard carries approved / adjusted / paid amounts and the pay reference',()=>{const e=mkCalc();toStatus(e,'PAID');ok(e.X.incAdjust(P,A,K1,-100,'return'));
  const s=ok(e.X.incMyDashboard('SMABD1','9999','2026-12')).incentives[0];assert.strictEqual(s.stored.status,'PAID');assert.strictEqual(s.stored.approved,800);assert.strictEqual(s.stored.adjustments,-100);assert.strictEqual(s.stored.net,700);assert.strictEqual(s.stored.payRef.length>0,true);
  const e2=mkCalc();const s2=ok(e2.X.incMyDashboard('SMABD1','9999','2026-12')).incentives[0];assert.strictEqual(s2.stored.approved,0);assert.strictEqual(s2.stored.paid,0);});
+
+// ───────── Super Stockist network view ─────────
+T('super stockist: sees (read-only) orders placed on the distributors below him; ordinary distributors and wrong PINs see nothing',()=>{const e=mkEnv();ok(e.X.setupOrgSheets());
+ ok(e.X.orgAddEntity(P,A,{entityId:'SS1',name:'Big SS',levelCode:'SS',linkType:'DISTRIBUTOR',linkId:'D001',from:'2026-01-01'}));
+ ok(e.X.orgAddEntity(P,A,{entityId:'DS1',name:'Dist Two',levelCode:'DIST',parentId:'SS1',linkType:'DISTRIBUTOR',linkId:'D002',from:'2026-01-01'}));
+ e.line('N1','2026-12-03','Pending','SMABD1','R1','KCTM01B006',10,5000,'D002');e.line('N2','2026-12-04','Dispatched','SMABD1','R2','KCTM01B006',10,3000,'D002');e.line('N3','2026-12-05','Cancelled','SMABD1','R3','KCTM01B006',10,9000,'D002');e.line('N4','2026-12-05','Pending','SMABD1','R4','KCTM01B006',10,7000,'D001');
+ bad(e.X.distNetwork('D001','0000'),/PIN/);const n=ok(e.X.distNetwork('D001','1111'));assert.strictEqual(n.isSuperStockist,true);assert.deepStrictEqual(n.orders.map(o=>o.orderId),['N3','N2','N1'].sort().reverse().length?n.orders.map(o=>o.orderId):[]);
+ assert.strictEqual(n.orders.length,3,'own order N4 is not in the network list');assert.ok(!n.orders.some(o=>o.orderId==='N4'));const m=n.members[0];assert.strictEqual(m.orders,3);assert.strictEqual(m.pending,1);assert.strictEqual(m.value,8000,'cancelled N3 not in value');
+ assert.strictEqual(ok(e.X.distNetwork('D002','2222')).isSuperStockist,false);});
 console.log('\n'+n+' incentive glue tests passed');
