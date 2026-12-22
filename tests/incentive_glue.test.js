@@ -3,7 +3,7 @@ const fs=require('fs'),vm=require('vm'),assert=require('assert');
 function mkEnv(){
   const props={};const sheets={};let locked=false,failNextOrderAppend=false;
   const mkSheet=name=>{const d=[];const sh={name,d,
-    getLastRow:()=>d.length,getLastColumn:()=>d.reduce((m,r)=>Math.max(m,r.length),0)||1,
+    getName:()=>name,getMaxRows:()=>d.length+10,getLastRow:()=>d.length,getLastColumn:()=>d.reduce((m,r)=>Math.max(m,r.length),0)||1,
     appendRow:r=>{ if(name==='Orders'&&failNextOrderAppend){failNextOrderAppend=false;throw new Error('simulated Google failure');} d.push(r.slice());},
     deleteRow:n=>{d.splice(n-1,1);},setFrozenRows(){},setColumnWidth(){},
     getRange:(r,c,nr=1,nc=1)=>{const rg={
@@ -21,7 +21,7 @@ function mkEnv(){
     LockService:{getScriptLock:()=>({tryLock:()=>{if(locked)return false;locked=true;return true;},releaseLock:()=>{locked=false;}})},
     Utilities:{getUuid:()=>'u'+Math.random().toString(36).slice(2),
       formatDate:(dt,tz,f)=>{const t=new Date(dt.getTime()+330*60000);const y=t.getUTCFullYear(),m=pad(t.getUTCMonth()+1),dd=pad(t.getUTCDate());
-        return f==='yyyy-MM-dd'?`${y}-${m}-${dd}`:f==='HH:mm:ss'?`${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}:${pad(t.getUTCSeconds())}`:`${y}-${m}-${dd}`;}}});
+        return f==='yyyy-MM-dd'?`${y}-${m}-${dd}`:f==='yyyy-MM'?`${y}-${m}`:f==='HH:mm:ss'?`${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}:${pad(t.getUTCSeconds())}`:`${y}-${m}-${dd}`;}}});
   vm.runInContext(fs.readFileSync(__dirname+'/../Code.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../SchemeEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../IncentiveEngine.gs','utf8')+
    ';this.X={setupIncentiveSheets,incList,incSave,incSetStatus,incSimulate,incCalculate,incResults,incMyDashboard,submitOrderV2,cancelOrderV2,setupSchemeSheets,getOrderSchemes,schemePreview,schemeList,schemeSave,schemeSetStatus,schemeDuplicate,schemeAudit,schemeReport,distBenefits,dispatchBenefit,schemeSimulate};',ctx);
   ctx.verifyPin=(id,pin,role)=> role==='sm' ? (pin==='9999'?{ok:true,id}:{ok:false}) : role==='dist' && ((id==='D001'&&pin==='1111')||(id==='D002'&&pin==='2222')) ? {ok:true,id,name:'Dist '+id} : {ok:false,error:'Incorrect PIN'};
@@ -71,6 +71,12 @@ T('an approved/locked result is never overwritten by a re-run',()=>{const e=mkEn
  ok(e.X.incSave(P,A,sch()));ok(e.X.incSetStatus(P,A,'INC001','Active'));ok(e.X.incCalculate(P,A,'INC001','2026-12'));
  e.sheets['Incentive_Results'].d.forEach(r=>{if(r[3]==='SMABD1')r[10]='APPROVED';});e.line('O9','2026-12-09','Pending','SMABD1','R9','KCTM01B006',10,90000);
  const c=ok(e.X.incCalculate(P,A,'INC001','2026-12'));assert.ok(c.skippedLocked.join().includes('SMABD1'));assert.strictEqual(ok(e.X.incResults(P,'INC001','2026-12')).results.find(x=>x.empId==='SMABD1').amount,800);});
+T('Google Sheets turning the period text into a date does not break lookups or the approved-lock',()=>{const e=mkEnv();e.line('O1','2026-12-03','Pending','SMABD1','R1','KCTM01B006',10,12000);
+ ok(e.X.incSave(P,A,sch()));ok(e.X.incSetStatus(P,A,'INC001','Active'));ok(e.X.incCalculate(P,A,'INC001','2026-12'));
+ e.sheets['Incentive_Results'].d.forEach((r,i)=>{if(i>0){r[5]=new Date(Date.UTC(2026,10,30,18,30));if(r[3]==='SMABD1')r[10]='APPROVED';}});
+ const res=ok(e.X.incResults(P,'INC001','2026-12'));assert.strictEqual(res.results.length,2);assert.strictEqual(res.results[0].period,'2026-12');
+ e.line('O9','2026-12-09','Pending','SMABD1','R9','KCTM01B006',10,90000);
+ const c=ok(e.X.incCalculate(P,A,'INC001','2026-12'));assert.ok(c.skippedLocked.join().includes('SMABD1'));});
 T('period outside validity dates is refused; bad period refused',()=>{const e=mkEnv();ok(e.X.incSave(P,A,sch({start:'2026-12-01',end:'2026-12-31'})));ok(e.X.incSetStatus(P,A,'INC001','Active'));
  bad(e.X.incCalculate(P,A,'INC001','2027-03'),/outside/);bad(e.X.incCalculate(P,A,'INC001','2026-13'),/Invalid period/);});
 T('simulation saves nothing and reports per-salesman result with next-slab hint',()=>{const e=mkEnv();e.line('O1','2026-12-03','Pending','SMABD1','R1','KCTM01B006',10,7000);

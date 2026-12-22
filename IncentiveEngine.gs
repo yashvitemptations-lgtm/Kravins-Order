@@ -216,6 +216,8 @@ function incAdminOk_(pin){ return String(pin||'').trim() === (PropertiesService.
 function incMakerChecker_(){ return PropertiesService.getScriptProperties().getProperty('INCENTIVE_MAKER_CHECKER') === 'Y'; }
 function incLocked_(fn){ var lock = LockService.getScriptLock(); if (!lock.tryLock(25000)) return { ok:false, retry:true, error:'Busy - please try again' }; try { return fn(); } finally { lock.releaseLock(); } }
 function incD_(v){ return v instanceof Date ? Utilities.formatDate(v,'Asia/Kolkata','yyyy-MM-dd') : String(v||'').slice(0,10); }
+// Sheets turns text like 2026-12 into a date. Read it back as the original period text (type decides month vs day).
+function incPer_(v,type){ return v instanceof Date ? Utilities.formatDate(v,'Asia/Kolkata', String(type)==='DAILY'?'yyyy-MM-dd':'yyyy-MM') : String(v); }
 function incToday_(){ return Utilities.formatDate(new Date(),'Asia/Kolkata','yyyy-MM-dd'); }
 function incAudit_(ss, code, action, actor, before, after){ ss.getSheetByName('Incentive_Audit').appendRow([new Date(), code, action, actor, before ? String(before).slice(0,1500) : '', after ? String(after).slice(0,1500) : '']); }
 function incRows_(ss, name){ var sh = ss.getSheetByName(name); return sh && sh.getLastRow() > 1 ? sh.getRange(2,1,sh.getLastRow()-1,INC_TABS[name].length).getValues() : []; }
@@ -382,7 +384,7 @@ function incCalculate(pin, actor, code, periodKey){
     if ((cur.start && range.to < cur.start) || (cur.end && range.from > cur.end)) return { ok:false, error:'This period is outside the incentive validity dates' };
     var shared = incShared_(ss), emps = incEmployees_(cur), resSh = ss.getSheetByName('Incentive_Results'), txSh = ss.getSheetByName('Incentive_Txn');
     var existing = incRows_(ss,'Incentive_Results'), now = new Date(), kept = [], skipped = [], written = 0, total = 0;
-    var lockedEmp = {}; existing.forEach(function(r){ if (r[1] === code && String(r[5]) === key && r[10] !== 'ESTIMATED') lockedEmp[r[3]] = r[10]; });
+    var lockedEmp = {}; existing.forEach(function(r){ if (r[1] === code && incPer_(r[5],r[4]) === key && r[10] !== 'ESTIMATED') lockedEmp[r[3]] = r[10]; });
     var txnRows = [], resRows = {};
     emps.forEach(function(e){
       if (lockedEmp[e.id]) { skipped.push(e.id + ' (' + lockedEmp[e.id] + ')'); return; }
@@ -408,13 +410,14 @@ function incCalculate(pin, actor, code, periodKey){
 function incReplaceBody_(sh, ncols, rows){
   var last = sh.getLastRow();
   if (last > 1) sh.getRange(2,1,last-1,ncols).clearContent();
+  if (ncols >= 6 && sh.getName() === 'Incentive_Results') sh.getRange(1,6,Math.max(sh.getMaxRows(),rows.length+1),1).setNumberFormat('@'); // keep Period as text
   if (rows.length) sh.getRange(2,1,rows.length,ncols).setValues(rows);
 }
 function incResults(pin, code, periodKey){
   if (!incAdminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
   var ss = SpreadsheetApp.openById(SHEET_ID);
-  var rows = incRows_(ss,'Incentive_Results').filter(function(r){ return (!code || r[1] === code) && (!periodKey || String(r[5]) === periodKey); })
-    .map(function(r){ return { key:r[0], code:r[1], version:r[2], empId:r[3], period:String(r[5]), basis:r[6], metrics:incJson_(r[7],{}), amount:Number(r[8])||0, explanation:r[9], status:r[10] }; });
+  var rows = incRows_(ss,'Incentive_Results').filter(function(r){ return (!code || r[1] === code) && (!periodKey || incPer_(r[5],r[4]) === periodKey); })
+    .map(function(r){ return { key:r[0], code:r[1], version:r[2], empId:r[3], period:incPer_(r[5],r[4]), basis:r[6], metrics:incJson_(r[7],{}), amount:Number(r[8])||0, explanation:r[9], status:r[10] }; });
   return { ok:true, results:rows };
 }
 // Salesman dashboard: own incentives only. Authenticates with the salesman's own PIN (same check the salesman console uses).
