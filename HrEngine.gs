@@ -17,17 +17,25 @@ var HR_TABS = {
   'HR_Users':      ['UserID','Name','RoleCode','PinHash','Active','EmpID','SetBy','SetAt'],
   'HR_Settings':   ['Key','Value','Note'],
   'HR_Lists':      ['Kind','Value','Active'],
-  'HR_Audit':      ['At','Action','Actor','Ref','Before','After']
+  'HR_Audit':      ['At','Action','Actor','Ref','Before','After'],
+  // phase 2 - attendance, leave, holidays (see HrAttendance.gs)
+  'HR_AttPolicies':   ['PolicyID','Name','Source','WeeklyOff','HalfDay','LateCutoff','LateMarksPerHalf','From','To','Version','Active','UpdatedBy','UpdatedAt'],
+  'HR_LeaveTypes':    ['Code','Name','Paid','HalfDay','Active','Sort'],
+  'HR_LeavePolicies': ['PolicyID','Name','Lines','From','To','Version','Active','UpdatedBy','UpdatedAt'],
+  'HR_Holidays':      ['Date','Name','Active','AddedBy'],
+  'HR_LeaveReq':      ['ReqID','EmpID','Code','From','To','Days','Half','Reason','Status','CreatedBy','CreatedAt','MgrBy','MgrAt','MgrNote','HrBy','HrAt','HrNote'],
+  'HR_AttCorr':       ['CorrID','EmpID','Date','Type','Reason','Original','Status','CreatedBy','CreatedAt','MgrBy','MgrAt','MgrNote','HrBy','HrAt','HrNote']
 };
 // columns (1-based) kept as text so Sheets never turns IDs, dates, phone and account numbers into numbers/dates
-var HR_TEXTCOLS = { 'HR_Employees':[1,6,8,19,20,21], 'HR_EmpHistory':[2,4], 'HR_Salary':[1,2,3,4,5], 'HR_Users':[1,6], 'HR_Templates':[1] };
+var HR_TEXTCOLS = { 'HR_Employees':[1,6,8,19,20,21], 'HR_EmpHistory':[2,4], 'HR_Salary':[1,2,3,4,5], 'HR_Users':[1,6], 'HR_Templates':[1],
+  'HR_AttPolicies':[1,4,6,8,9], 'HR_LeaveTypes':[1], 'HR_LeavePolicies':[1,4,5], 'HR_Holidays':[1], 'HR_LeaveReq':[1,2,4,5], 'HR_AttCorr':[1,2,3] };
 
 // ── pure rules (no Google services; fully testable offline) ──
 var HrCore = (function(){
   var COMP_TYPES = ['EARNING_FIXED','EARNING_VARIABLE','DEDUCTION','EMPLOYER'];
   var CALC_TYPES = ['FIXED','PERCENT','EXTERNAL','MANUAL'];
   var PAYOUTS    = ['MONTHLY','SEPARATE','QUARTERLY','ANNUAL','HOLD'];
-  var PERMS      = ['emp.view','emp.edit','bank.view','bank.edit','salary.view','salary.edit','salary.approve','comp.edit','list.edit'];
+  var PERMS      = ['emp.view','emp.edit','bank.view','bank.edit','salary.view','salary.edit','salary.approve','comp.edit','list.edit','att.view','att.edit','leave.apply','leave.approve'];
   var STATUSES   = ['Active','Notice','Resigned','Terminated','Exited'];
   var EVENTS     = ['JOIN','REJOIN','DESIGNATION_CHANGE','PROMOTION','TERRITORY_CHANGE','TRANSFER','MANAGER_CHANGE','RESIGN','TERMINATE','EXIT'];
   function r2(x){ return Math.round(Number(x) * 100) / 100; }
@@ -225,9 +233,9 @@ function hrSeed_(ss){
   var all = HrCore.PERMS.join(',');
   seed('HR_Roles', [
     ['HR_ACCOUNTS','HR and Accounts (one person)', all, 'Yes'],
-    ['HR','HR', 'emp.view,emp.edit,bank.view,bank.edit,salary.view,salary.edit,comp.edit,list.edit', 'Yes'],
-    ['ACCOUNTS','Accounts', 'emp.view,bank.view,salary.view', 'Yes'],
-    ['SENIOR','Senior Management', 'emp.view,salary.view,salary.approve', 'Yes']
+    ['HR','HR', 'emp.view,emp.edit,bank.view,bank.edit,salary.view,salary.edit,comp.edit,list.edit,att.view,att.edit,leave.apply,leave.approve', 'Yes'],
+    ['ACCOUNTS','Accounts', 'emp.view,bank.view,salary.view,att.view', 'Yes'],
+    ['SENIOR','Senior Management', 'emp.view,salary.view,salary.approve,att.view', 'Yes']
   ]);
   seed('HR_Settings', [['SAL_MAKER_CHECKER','N','Y = the person who prepares a salary revision cannot approve it']]);
   seed('HR_Lists', [['DEPARTMENT','Sales','Yes'],['DEPARTMENT','Accounts','Yes'],['DEPARTMENT','HR','Yes'],['DEPARTMENT','Operations','Yes'],

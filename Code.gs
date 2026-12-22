@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.23-dev9';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.24-dev10';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -121,6 +121,22 @@ function doPost(e) {
     else if (b.action === 'hrSaveUser')                    r = hrSaveUser(b);
     else if (b.action === 'hrSetSetting')                  r = hrSetSetting(b);
     else if (b.action === 'hrAuditList')                   r = hrAuditList(b);
+    else if (b.action === 'hrAttConfig')                    r = hrAttConfig(b);
+    else if (b.action === 'hrAttMonth')                     r = hrAttMonth(b);
+    else if (b.action === 'hrAttSummary')                   r = hrAttSummary(b);
+    else if (b.action === 'hrLeaveList')                    r = hrLeaveList(b);
+    else if (b.action === 'hrSaveAttPolicy')                r = hrSaveAttPolicy(b);
+    else if (b.action === 'hrSaveLeaveType')                r = hrSaveLeaveType(b);
+    else if (b.action === 'hrSaveLeavePolicy')              r = hrSaveLeavePolicy(b);
+    else if (b.action === 'hrSaveHoliday')                  r = hrSaveHoliday(b);
+    else if (b.action === 'hrAssignPolicy')                 r = hrAssignPolicy(b);
+    else if (b.action === 'hrAttSetting')                   r = hrAttSetting(b);
+    else if (b.action === 'hrLeaveSave')                    r = hrLeaveSave(b);
+    else if (b.action === 'hrLeaveDecide')                  r = hrLeaveDecide(b);
+    else if (b.action === 'hrLeaveCancel')                  r = hrLeaveCancel(b);
+    else if (b.action === 'hrCorrSave')                     r = hrCorrSave(b);
+    else if (b.action === 'mgrAttList')                     r = mgrAttList(b.entityId, b.pin, b.month);
+    else if (b.action === 'mgrAttDecide')                   r = mgrAttDecide(b.entityId, b.pin, b.kind, b.id, b.decision, b.note);
     else if (b.action === 'incList')           r = incList(b.pin);
     else if (b.action === 'incSave')           r = incSave(b.pin, b.actor, b.scheme);
     else if (b.action === 'incSetStatus')      r = incSetStatus(b.pin, b.actor, b.code, b.status);
