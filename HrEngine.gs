@@ -33,19 +33,27 @@ var HR_TABS = {
   'HR_PayItems':    ['ItemID','EmpID','Month','Kind','Name','Amount','Reason','Status','CreatedBy','CreatedAt','DecidedBy','DecidedAt','Applied'],
   'HR_PayPayments': ['PayID','Month','EmpID','Amount','Date','Mode','Ref','Remarks','By','At'],
   'HR_PayIncent':   ['Key','Month','EmpID','Code','Period','Amount','Status','At','By'],
+  'HR_PayReimb':    ['ClaimID','Month','EmpID','Amount','Status','At','By'],
+  'Exp_Categories': ['Code','Name','Kind','BillRequired','Active','Notes'],
+  'Exp_Cities':     ['City','Class'],
+  'Exp_Policies':   ['PolicyID','Name','Designations','Employees','Rules','Active','UpdatedBy','UpdatedAt'],
+  'Exp_Entries':    ['EntryID','EmpID','Date','Category','City','Qty','Vehicle','Claimed','Allowed','Basis','BillNo','BillLink','Remarks','Month','ClaimID','Status','At'],
+  'Exp_Claims':     ['ClaimID','EmpID','Month','Status','Claimed','Allowed','Approved','AdvanceAdj','NetPayable','Channel','SubmittedAt','MgrBy','MgrAt','MgrNote','VerBy','VerAt','VerNote','PaidBy','PaidAt','PayRef','PayMode','PayDate','PaidAmount','Policy'],
+  'Exp_Advances':   ['AdvID','EmpID','Amount','Date','Reason','GivenBy','Adjusted','Status','At'],
+  'Exp_AdvAdj':     ['AdvID','ClaimID','Amount','At','By'],
   'HR_AttCorr':       ['CorrID','EmpID','Date','Type','Reason','Original','Status','CreatedBy','CreatedAt','MgrBy','MgrAt','MgrNote','HrBy','HrAt','HrNote']
 };
 // columns (1-based) kept as text so Sheets never turns IDs, dates, phone and account numbers into numbers/dates
 var HR_TEXTCOLS = { 'HR_Employees':[1,6,8,19,20,21], 'HR_EmpHistory':[2,4], 'HR_Salary':[1,2,3,4,5], 'HR_Users':[1,6], 'HR_Templates':[1],
   'HR_AttPolicies':[1,4,6,8,9], 'HR_LeaveTypes':[1], 'HR_LeavePolicies':[1,4,5], 'HR_Holidays':[1], 'HR_LeaveReq':[1,2,4,5], 'HR_AttCorr':[1,2,3],
-  'HR_PayRuns':[1], 'HR_PayLines':[1,2], 'HR_PayLop':[1,2,3], 'HR_Loans':[1,2,6], 'HR_LoanRec':[1,2], 'HR_PayItems':[1,2,3,13], 'HR_PayPayments':[1,2,3,5], 'HR_PayIncent':[1,2,3,4,5,7] };
+  'HR_PayRuns':[1], 'HR_PayLines':[1,2], 'HR_PayLop':[1,2,3], 'HR_Loans':[1,2,6], 'HR_LoanRec':[1,2], 'HR_PayItems':[1,2,3,13], 'HR_PayPayments':[1,2,3,5], 'HR_PayIncent':[1,2,3,4,5,7], 'HR_PayReimb':[1,2,3,5], 'Exp_Categories':[1,3], 'Exp_Cities':[1,2], 'Exp_Policies':[1], 'Exp_Entries':[1,2,3,4,5,7,11,14,15,16], 'Exp_Claims':[1,2,3,4,10,11,20,21,22], 'Exp_Advances':[1,2,4,8], 'Exp_AdvAdj':[1,2] };
 
 // ── pure rules (no Google services; fully testable offline) ──
 var HrCore = (function(){
   var COMP_TYPES = ['EARNING_FIXED','EARNING_VARIABLE','DEDUCTION','EMPLOYER'];
   var CALC_TYPES = ['FIXED','PERCENT','EXTERNAL','MANUAL'];
   var PAYOUTS    = ['MONTHLY','SEPARATE','QUARTERLY','ANNUAL','HOLD'];
-  var PERMS      = ['emp.view','emp.edit','bank.view','bank.edit','salary.view','salary.edit','salary.approve','comp.edit','list.edit','att.view','att.edit','leave.apply','leave.approve','payroll.view','payroll.run','payroll.approve','payroll.pay','loan.edit'];
+  var PERMS      = ['emp.view','emp.edit','bank.view','bank.edit','salary.view','salary.edit','salary.approve','comp.edit','list.edit','att.view','att.edit','leave.apply','leave.approve','payroll.view','payroll.run','payroll.approve','payroll.pay','loan.edit','exp.view','exp.policy','exp.advance','exp.verify','exp.approve'];
   var STATUSES   = ['Active','Notice','Resigned','Terminated','Exited'];
   var EVENTS     = ['JOIN','REJOIN','DESIGNATION_CHANGE','PROMOTION','TERRITORY_CHANGE','TRANSFER','MANAGER_CHANGE','RESIGN','TERMINATE','EXIT'];
   function r2(x){ return Math.round(Number(x) * 100) / 100; }

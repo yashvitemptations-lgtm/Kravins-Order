@@ -213,7 +213,7 @@ T('roles: HR can prepare but not approve or pay; Accounts can pay but not prepar
  const H=e.books[e.props.HR_SHEET_ID];assert.ok(H.sheets['HR_Audit'].d.some(r=>r[1]==='PAY_CALC'&&/Hema/.test(r[2])),'actions are audited with the user\'s name');});
 T('Excel export: register, bank sheet, exceptions and payments agree with the payroll',()=>{
  const e=setup();toFrozen(e);ok(e.X.hrPayPaymentSave(Object.assign({},AD,{month:M,empId:'SMABD2',amount:1000,date:'2026-04-05',mode:'BANK',ref:'X1'})));
- const x=ok(e.X.hrPayExport(Object.assign({},AD,{month:M})));assert.strictEqual(x.status,'FROZEN');assert.strictEqual(x.register.length,4);assert.strictEqual(x.register[0].length,15);
+ const x=ok(e.X.hrPayExport(Object.assign({},AD,{month:M})));assert.strictEqual(x.status,'FROZEN');assert.strictEqual(x.register.length,4);assert.strictEqual(x.register[0].length,16);
  const tot=x.register.slice(1).reduce((s,r)=>s+r[9],0);near(tot,run(e).run.net,0.02);
  const b=x.bank.filter(r=>r[0]==='SMABD1')[0];assert.strictEqual(b[3],'001234567890','the bank sheet carries the full account number');assert.strictEqual(x.payments.length,2);assert.ok(x.exceptions.length>1);
  const s2=x.register.filter(r=>r[0]==='SMABD2')[0];assert.strictEqual(s2[12],1000);near(s2[13],s2[9]-1000,0.01);

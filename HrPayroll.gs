@@ -3,7 +3,7 @@
 // DEV ONLY. Lives beside HrEngine.gs and HrAttendance.gs and reads from them; it never changes attendance, salary structures or incentives.
 // Every tab lives in the separate restricted HR sheet. Rules are data (HR_Settings), not code.
 // ═══════════════════════════════════════════════════════════════════════════
-var HR_PAY_VERSION = '2026.12.26-pay2';
+var HR_PAY_VERSION = '2026.12.27-pay3';
 
 var PayCore = (function(){
   var BASES = ['WORKING', 'CALENDAR', 'FIXED'], ABSENT_RULES = ['LIST_ONLY', 'AUTO', 'ALLOWANCE'], MODES = ['BANK', 'UPI', 'CASH', 'CHEQUE', 'OTHER'];
@@ -116,7 +116,13 @@ var PayCore = (function(){
     built.gross = r2(built.fixedEarned + built.variable + built.addTotal); built.net = r2(built.gross - built.deductions);
     return built;
   }
-  return { addIncentive:addIncentive, BASES:BASES, ABSENT_RULES:ABSENT_RULES, MODES:MODES, FLOW:FLOW, validMonth:validMonth, step:step, fraction:fraction, lop:lop, build:build, loanDue:loanDue, validLoan:validLoan, validItem:validItem, r2:r2 };
+  // approved expense claims paid with salary: a separate "Reimbursement" amount - never part of gross
+  function addReimb(built, items){
+    var t = 0; (items || []).forEach(function(x){ t += num(x.amount); }); t = r2(t);
+    built.reimb = t; built.net = r2(built.gross - built.deductions + t);
+    return built;
+  }
+  return { addReimb:addReimb, addIncentive:addIncentive, BASES:BASES, ABSENT_RULES:ABSENT_RULES, MODES:MODES, FLOW:FLOW, validMonth:validMonth, step:step, fraction:fraction, lop:lop, build:build, loanDue:loanDue, validLoan:validLoan, validItem:validItem, r2:r2 };
 })();
 
 // ── sheet helpers ──
@@ -211,6 +217,22 @@ function hrPaySetRun_(ss, month, patch){
   if (hit) hrPut_(hit.sh, 'HR_PayRuns', hit.line, cur); else hrAppend_(ss, 'HR_PayRuns', cur);
 }
 // totals of the live (non-superseded) lines of a month
+// ── expense reimbursement link (Phase 5) ──
+// claims already inside a payroll: claimId -> {month,status}
+function hrPayReimbLinks_(ss){
+  var m = {}; hrRows_(ss, 'HR_PayReimb').forEach(function(r){ if (!r[0]) return; var st = String(r[4]); if (st === 'TAKEN' || st === 'PAID') m[String(r[0])] = { month:hrPM_(r[1]), status:st }; });
+  return m;
+}
+// verified claims the accountant chose to pay with salary: empId -> [{claimId, month, amount}]
+function hrPayReimbPool_(ss, month){
+  var out = {}, links = hrPayReimbLinks_(ss);
+  hrRows_(ss, 'Exp_Claims').forEach(function(r){
+    if (!r[0]) return; var id = String(r[0]); if (links[id] || String(r[3]) !== 'VERIFIED' || String(r[9]) !== 'PAYROLL' || hrPM_(r[2]) > month) return;
+    var amt = Number(r[8]) || 0; if (!(amt > 0)) return;
+    (out[String(r[1])] = out[String(r[1])] || []).push({ claimId:id, month:hrPM_(r[2]), amount:amt });
+  });
+  return out;
+}
 // ── incentive link (Phase 4) ──
 // results already taken into a payroll (TAKEN while the month is frozen and unpaid, PAID once the salary is paid): key -> {month,status,empId}
 function hrPayIncentLinks_(ss){
@@ -268,7 +290,7 @@ function hrPayCalcCore_(ss, month, onlyIds, actor){
   var loans = hrRows_(ss, 'HR_Loans').filter(function(r){ return r[0]; }).map(hrLoanOut_), recs = hrRows_(ss, 'HR_LoanRec').filter(function(r){ return r[0]; }).map(hrRecOut_);
   var items = hrRows_(ss, 'HR_PayItems').filter(function(r){ return r[0]; }).map(hrItemOut_).filter(function(i){ return i.month === month && i.status === 'APPROVED' && !i.applied; });
   var existing = {}; hrPayLines_(ss, month, false).forEach(function(l){ if (l.status === 'DRAFT') existing[l.empId] = l; });
-  var pool = hrPayIncentPool_(ss, month, set);
+  var pool = hrPayIncentPool_(ss, month, set), rpool = hrPayReimbPool_(ss, month);
   var sheet = ss.getSheetByName('HR_PayLines'), now = new Date(), done = {}, out = [];
   ids.forEach(function(id){
     var emp = sh.emps.map[id]; if (!emp) return;
@@ -299,7 +321,8 @@ function hrPayCalcCore_(ss, month, onlyIds, actor){
     if (!bank[id]) exc.push({ code:'NO_BANK', sev:'WARN', msg:'Bank details are missing' });
     if (lp.unconfirmed > 0) exc.push({ code:'ABSENT_UNCONFIRMED', sev:'WARN', msg:lp.unconfirmed + ' absent day(s) not yet confirmed - paid unless HR marks them as loss of pay' });
     if (mr.to >= sh.today) exc.push({ code:'MONTH_OPEN', sev:'WARN', msg:'The month is not finished - attendance may still change' });
-    var incItems = pool[id] || [];
+    var incItems = pool[id] || [], reImb = rpool[id] || [];
+    if (reImb.length && !comp) exc.push({ code:'REIMB_STUCK', sev:'WARN', msg:'A verified expense claim is waiting to be paid with salary but there is no salary structure' });
     if (incItems.length && !comp) exc.push({ code:'INCENTIVE_STUCK', sev:'WARN', msg:'Approved incentive exists but cannot be included because there is no salary structure' });
     var loanLines = [], used = [];
     loans.forEach(function(l){ if (l.empId !== id) return; var due = PayCore.loanDue(l, month, recs); if (due.amount > 0 || due.override) loanLines.push({ loanId:l.loanId, type:l.type, amount:due.amount, balance:due.balance, override:due.override }); });
@@ -307,6 +330,7 @@ function hrPayCalcCore_(ss, month, onlyIds, actor){
     if (comp) {
       built = PayCore.build({ comp:comp, fraction:fr.fraction, loans:loanLines, items:itemLines });
       var hadFlag = built.lines.some(function(l){ return l.flag === 'INCENTIVE'; });
+      if (reImb.length) { PayCore.addReimb(built, reImb); exc.push({ code:'REIMB_INCLUDED', sev:'INFO', msg:'Includes expense reimbursement of ' + built.reimb + ' (' + reImb.length + ' claim(s)) - not part of salary' }); }
       if (incItems.length) { PayCore.addIncentive(built, incItems); exc.push({ code:'INCENTIVE_INCLUDED', sev:'INFO', msg:'Includes approved incentive of ' + built.incentive + ' (' + incItems.length + ' result(s))' }); }
       else if (set.incMode !== 'PAYROLL') { if (hadFlag) exc.push({ code:'INCENTIVE_SEPARATE', sev:'INFO', msg:'Incentives are paid outside payroll (setting) - incentive lines show zero' }); }
       else if (hadFlag) exc.push({ code:'INCENTIVE_PENDING', sev:'INFO', msg:'No approved incentive to include this month - the incentive line shows zero' });
@@ -315,7 +339,7 @@ function hrPayCalcCore_(ss, month, onlyIds, actor){
     } else built = PayCore.build({ comp:{ lines:[] }, fraction:0, loans:[], items:[] });
     var data = { structure:structure, basis:basis, fraction:fr.fraction, att:{ summary:sum, calDays:dates.length, workingAll:workingAll, workingEmployed:workingEmployed, employedAll:employedAll },
       lop:{ unpaid:lp.unpaid, absentLop:lp.absentLop, absentExcused:lp.absentExcused, absentFree:lp.absentFree, unconfirmed:lp.unconfirmed, total:lp.total, days:lp.days },
-      lines:built.lines, loans:loanLines, items:itemLines, incentives:comp ? incItems : [], totals:{ incentive:built.incentive || 0, fixedEarned:built.fixedEarned, variable:built.variable, addTotal:built.addTotal, structDed:built.structDed, loanTotal:built.loanTotal, dedItemTotal:built.dedItemTotal },
+      lines:built.lines, loans:loanLines, items:itemLines, incentives:comp ? incItems : [], reimb:comp ? reImb : [], totals:{ reimb:built.reimb || 0, incentive:built.incentive || 0, fixedEarned:built.fixedEarned, variable:built.variable, addTotal:built.addTotal, structDed:built.structDed, loanTotal:built.loanTotal, dedItemTotal:built.dedItemTotal },
       exceptions:exc, bank:!!bank[id] };
     var row = [month, id, emp.name, emp.designation, emp.department, workingAll, fr.paidDays, lp.total, built.gross, built.deductions, built.net, built.employer, 'DRAFT', JSON.stringify(data), now, actor];
     if (existing[id]) hrPut_(sheet, 'HR_PayLines', existing[id].line, row); else hrAppend_(ss, 'HR_PayLines', row);
@@ -400,6 +424,21 @@ function hrPayIncentCheck_(ss, lines){
   }
   return '';
 }
+// before freezing: every expense claim in the month must still be verified for payroll at the same amount
+function hrPayReimbCheck_(ss, lines){
+  var cur = {}; hrRows_(ss, 'Exp_Claims').forEach(function(r){ if (r[0]) cur[String(r[0])] = { status:String(r[3]), channel:String(r[9]), net:Number(r[8]) || 0 }; });
+  var links = hrPayReimbLinks_(ss);
+  for (var i = 0; i < lines.length; i++) {
+    var rs = lines[i].data.reimb || [];
+    for (var j = 0; j < rs.length; j++) {
+      var x = rs[j], c = cur[x.claimId];
+      if (links[x.claimId]) return 'Expense claim ' + x.claimId + ' for ' + lines[i].empId + ' is already included in payroll ' + links[x.claimId].month + '. Recalculate this month.';
+      if (!c || c.status !== 'VERIFIED' || c.channel !== 'PAYROLL') return 'Expense claim ' + x.claimId + ' for ' + lines[i].empId + ' is no longer waiting to be paid with salary (' + (c ? c.status : 'missing') + '). Recalculate this month.';
+      if (PayCore.r2(c.net) !== PayCore.r2(x.amount)) return 'Expense claim ' + x.claimId + ' for ' + lines[i].empId + ' changed from ' + x.amount + ' to ' + c.net + ' after the calculation. Recalculate this month.';
+    }
+  }
+  return '';
+}
 function hrPayWorkflow(b){
   return lockedRun_(function(){
     var act = String(b.act || ''), f = PayCore.FLOW[act]; if (!f) return { ok:false, error:'Unknown step' };
@@ -429,7 +468,7 @@ function hrPayWorkflow(b){
     else if (act === 'approve') { p[1] = 'APPROVED'; p[17] = a.actor; p[18] = now; }
     else if (act === 'reject') { p[1] = 'DRAFT'; p[23] = note; [13, 14, 15, 16, 17, 18].forEach(function(i){ p[i] = ''; }); }
     else if (act === 'freeze') {
-      var incErr = hrPayIncentCheck_(ss, lines); if (incErr) return { ok:false, error:incErr };
+      var incErr = hrPayIncentCheck_(ss, lines) || hrPayReimbCheck_(ss, lines); if (incErr) return { ok:false, error:incErr };
       var recsTab = 'HR_LoanRec', recs = hrRows_(ss, recsTab).filter(function(r){ return r[0]; }).map(hrRecOut_), loanSheet = ss.getSheetByName('HR_Loans');
       var items = hrRows_(ss, 'HR_PayItems'), itemSheet = ss.getSheetByName('HR_PayItems');
       lines.forEach(function(l){
@@ -440,6 +479,7 @@ function hrPayWorkflow(b){
           if (PayCore.r2(x.balance - x.amount) <= 0.004) { var lh = hrFindRow_(ss, 'HR_Loans', 0, x.loanId); if (lh) loanSheet.getRange(lh.line, 7).setValue('CLOSED'); }
         });
         (l.data.items || []).forEach(function(x){ items.forEach(function(r, k){ if (String(r[0]) === x.itemId && !hrPM_(r[12])) hrPut_(itemSheet, 'HR_PayItems', k + 2, r.slice(0, 12).concat([month])); }); });
+        (l.data.reimb || []).forEach(function(x){ hrAppend_(ss, 'HR_PayReimb', [x.claimId, month, l.empId, x.amount, 'TAKEN', now, a.actor]); });
         (l.data.incentives || []).forEach(function(x){ hrAppend_(ss, 'HR_PayIncent', [x.key, month, l.empId, x.code, x.period, x.amount, 'TAKEN', now, a.actor]); });
         ss.getSheetByName('HR_PayLines').getRange(l.line, 13).setValue('FROZEN');
       });
@@ -450,6 +490,7 @@ function hrPayWorkflow(b){
       var rt = ss.getSheetByName('HR_LoanRec');
       hrRows_(ss, 'HR_LoanRec').forEach(function(r, k){ if (hrPM_(r[1]) === month && String(r[3]) === 'RECOVERED') { rt.getRange(k + 2, 4).setValue('VOID'); var lh2 = hrFindRow_(ss, 'HR_Loans', 0, String(r[0])); if (lh2 && String(lh2.row[6]) === 'CLOSED') ss.getSheetByName('HR_Loans').getRange(lh2.line, 7).setValue('ACTIVE'); } });
       var it = ss.getSheetByName('HR_PayItems'); hrRows_(ss, 'HR_PayItems').forEach(function(r, k){ if (hrPM_(r[12]) === month) it.getRange(k + 2, 13).setValue(''); });
+      var rh = ss.getSheetByName('HR_PayReimb'); hrRows_(ss, 'HR_PayReimb').forEach(function(r, k){ if (hrPM_(r[1]) === month && String(r[4]) === 'TAKEN') rh.getRange(k + 2, 5).setValue('VOID'); });
       var ih = ss.getSheetByName('HR_PayIncent'); hrRows_(ss, 'HR_PayIncent').forEach(function(r, k){ if (hrPM_(r[1]) === month && String(r[6]) === 'TAKEN') ih.getRange(k + 2, 7).setValue('VOID'); });
       lines.forEach(function(l){ ss.getSheetByName('HR_PayLines').getRange(l.line, 13).setValue('SUPERSEDED'); });
       p[1] = 'DRAFT'; p[22] = note; [13, 14, 15, 16, 17, 18, 19, 20].forEach(function(i){ p[i] = ''; });
@@ -566,7 +607,12 @@ function hrPayPaymentSave(b){
     var done = 0, dup = false; hrRows_(ss, 'HR_PayPayments').forEach(function(r){ if (hrPM_(r[1]) === month && String(r[2]) === id) { done += Number(r[3]) || 0; if (ref && String(r[6]).toLowerCase() === ref.toLowerCase()) dup = true; } });
     if (dup) return { ok:false, error:'This reference is already recorded for this employee and month' };
     if (amt > PayCore.r2(line.net - done) + 0.005) return { ok:false, error:'That is more than the balance (' + PayCore.r2(line.net - done) + ')' };
-    var pid = hrPayNextId_(ss, 'HR_PayPayments', 'PAY'), incItems = line.data.incentives || [], settles = incItems.length && PayCore.r2(line.net - done - amt) <= 0.005;
+    var pid = hrPayNextId_(ss, 'HR_PayPayments', 'PAY'), incItems = line.data.incentives || [], reItems = line.data.reimb || [], full = PayCore.r2(line.net - done - amt) <= 0.005, settles = incItems.length && full;
+    if (reItems.length && full) {
+      var mr = expPayrollMarkPaid_(ss, reItems, date, 'PAYROLL ' + month + (ref ? ' ' + ref : ''), a.actor);
+      if (!mr.ok) return { ok:false, error:'The salary is fully paid but the expense reimbursement could not be marked paid: ' + mr.error };
+      var rh2 = ss.getSheetByName('HR_PayReimb'); hrRows_(ss, 'HR_PayReimb').forEach(function(r, k){ if (hrPM_(r[1]) === month && String(r[2]) === id && String(r[4]) === 'TAKEN') rh2.getRange(k + 2, 5).setValue('PAID'); });
+    }
     if (settles) {
       var mk = incPayrollMarkPaid_(SpreadsheetApp.openById(SHEET_ID), incItems, date, 'PAYROLL ' + month + (ref ? ' ' + ref : ''), a.actor);
       if (!mk.ok) return { ok:false, error:'The salary is fully paid but the incentive could not be marked paid: ' + mk.error };
@@ -615,12 +661,13 @@ function hrPaySlipData_(ss, month, empId){
     else if (x.type === 'DEDUCTION') ded.push({ name:x.name, amount:x.amount });
   });
   if ((d.incentives || []).length) inc = d.incentives.map(function(x){ return { name:'Incentive ' + x.code + ' (' + x.period + ')', full:x.amount, amount:x.amount, pending:false }; });
+  var reimb = (d.reimb || []).map(function(x){ return { name:'Expense claim ' + x.claimId + ' (' + x.month + ')', amount:x.amount }; });
   (d.items || []).forEach(function(x){ (x.kind === 'ADD' ? earn : ded).push({ name:x.name, amount:x.amount }); });
   (d.loans || []).forEach(function(x){ if (x.amount > 0) ded.push({ name:(x.type === 'ADVANCE' ? 'Advance recovery ' : 'Loan recovery ') + x.loanId, amount:x.amount }); });
   var s = d.att.summary;
   return { ok:true, company:{ name:set.companyName, address:set.companyAddress }, month:month, empId:empId, name:l.name, designation:l.designation, department:l.department, doj:e.doj || '',
     bank:{ name:e.bankName || '', last4:ac ? ac.slice(-4) : '' }, attendance:{ calendarDays:d.att.calDays, workingDays:l.workingDays, paidDays:l.paidDays, present:s.present, paidLeave:s.paidLeave, unpaidLeave:s.unpaidLeave, absent:s.absent, holidays:s.holidays, weeklyOffs:s.weeklyOff, lopDays:l.lopDays },
-    earnings:earn.filter(function(x){ return x.amount > 0 || !x.pending; }), incentives:inc, deductions:ded.filter(function(x){ return x.amount > 0; }), gross:l.gross, totalDeductions:l.deductions, net:l.net,
+    earnings:earn.filter(function(x){ return x.amount > 0 || !x.pending; }), incentives:inc, reimbursements:reimb, deductions:ded.filter(function(x){ return x.amount > 0; }), gross:l.gross, totalDeductions:l.deductions, net:l.net,
     paidSoFar:PayCore.r2(paid), payStatus:paid <= 0 ? 'UNPAID' : (paid + 0.005 >= l.net ? 'PAID' : 'PART-PAID'), payments:pays, frozenAt:run.run.frozenAt };
 }
 function hrPayslip(b){
@@ -647,12 +694,12 @@ function hrPayExport(b){
   var canBank = HrCore.can(g.a.perms, 'bank.view'), run = hrPayRunRow_(ss, month), lines = hrPayLines_(ss, month, false), pays = hrRows_(ss, 'HR_PayPayments').filter(function(r){ return hrPM_(r[1]) === month; }).map(hrPayOut_), paid = {};
   pays.forEach(function(p){ paid[p.empId] = (paid[p.empId] || 0) + p.amount; });
   var emp = {}; hrRows_(ss, 'HR_Employees').forEach(function(r){ if (r[0]) emp[String(r[0])] = r; });
-  var register = [['Employee ID', 'Name', 'Designation', 'Department', 'Working days', 'Paid days', 'Loss of pay days', 'Gross', 'Deductions', 'Net pay', 'Employer cost', 'Status', 'Paid', 'Balance', 'Incentive included']];
+  var register = [['Employee ID', 'Name', 'Designation', 'Department', 'Working days', 'Paid days', 'Loss of pay days', 'Gross', 'Deductions', 'Net pay', 'Employer cost', 'Status', 'Paid', 'Balance', 'Incentive included', 'Reimbursement included']];
   var bank = [['Employee ID', 'Name', 'Bank', 'Account number', 'IFSC', 'Account holder', 'Net pay', 'Already paid', 'To pay']];
   var exc = [['Employee ID', 'Name', 'Severity', 'Code', 'Message']];
   lines.forEach(function(l){
     var p = paid[l.empId] || 0, e = emp[l.empId] || [];
-    register.push([l.empId, l.name, l.designation, l.department, l.workingDays, l.paidDays, l.lopDays, l.gross, l.deductions, l.net, l.employer, l.status, PayCore.r2(p), PayCore.r2(l.net - p), (l.data.totals && l.data.totals.incentive) || 0]);
+    register.push([l.empId, l.name, l.designation, l.department, l.workingDays, l.paidDays, l.lopDays, l.gross, l.deductions, l.net, l.employer, l.status, PayCore.r2(p), PayCore.r2(l.net - p), (l.data.totals && l.data.totals.incentive) || 0, (l.data.totals && l.data.totals.reimb) || 0]);
     if (canBank) bank.push([l.empId, l.name, String(e[18] || ''), String(e[19] || ''), String(e[20] || ''), String(e[21] || ''), l.net, PayCore.r2(p), PayCore.r2(l.net - p)]);
     (l.data.exceptions || []).forEach(function(x){ exc.push([l.empId, l.name, x.sev, x.code, x.msg]); });
   });

@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.26-dev15';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.27-dev16';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -161,6 +161,27 @@ function doPost(e) {
     else if (b.action === 'hrPayExport')                          r = hrPayExport(b);
     else if (b.action === 'selfPayslips')                         r = selfPayslips(b);
     else if (b.action === 'selfPayslip')                          r = selfPayslip(b);
+    else if (b.action === 'selfExpMonth')                   r = selfExpMonth(b);
+    else if (b.action === 'selfExpEntrySave')               r = selfExpEntrySave(b);
+    else if (b.action === 'selfExpEntryDelete')             r = selfExpEntryDelete(b);
+    else if (b.action === 'selfExpSubmit')                  r = selfExpSubmit(b);
+    else if (b.action === 'selfExpWithdraw')                r = selfExpWithdraw(b);
+    else if (b.action === 'selfExpBill')                    r = selfExpBill(b);
+    else if (b.action === 'mgrExpList')                     r = mgrExpList(b.entityId, b.pin, b.month);
+    else if (b.action === 'mgrExpDecide')                   r = mgrExpDecide(b.entityId, b.pin, b.claimId, b.decision, b.note, b.cuts);
+    else if (b.action === 'hrExpConfig')                    r = hrExpConfig(b);
+    else if (b.action === 'hrExpCatSave')                   r = hrExpCatSave(b);
+    else if (b.action === 'hrExpCitySave')                  r = hrExpCitySave(b);
+    else if (b.action === 'hrExpPolicySave')                r = hrExpPolicySave(b);
+    else if (b.action === 'hrExpSetting')                   r = hrExpSetting(b);
+    else if (b.action === 'hrExpClaims')                    r = hrExpClaims(b);
+    else if (b.action === 'hrExpClaim')                     r = hrExpClaim(b);
+    else if (b.action === 'hrExpAct')                       r = hrExpAct(b);
+    else if (b.action === 'hrExpAdvanceSave')               r = hrExpAdvanceSave(b);
+    else if (b.action === 'hrExpAdvanceCancel')             r = hrExpAdvanceCancel(b);
+    else if (b.action === 'hrExpAdvances')                  r = hrExpAdvances(b);
+    else if (b.action === 'hrExpReport')                    r = hrExpReport(b);
+    else if (b.action === 'hrExpExport')                    r = hrExpExport(b);
     else if (b.action === 'mgrAttList')                     r = mgrAttList(b.entityId, b.pin, b.month);
     else if (b.action === 'mgrAttDecide')                   r = mgrAttDecide(b.entityId, b.pin, b.kind, b.id, b.decision, b.note);
     else if (b.action === 'incList')           r = incList(b.pin);

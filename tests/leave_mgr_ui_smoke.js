@@ -11,7 +11,7 @@ const SHOTS=process.argv[2]||'/tmp';let STEP='start';
  e.X.setupHrSheet();e.X.hrSyncEmployees({pin:'0000'});e.X.hrAssignPolicy({pin:'0000',kind:'LEAVE',policyId:'LV_FIELD',empIds:['SMABD1']});e.X.orgSetAccess('0000','Admin','E003','4321');
  const br=await chromium.launch();const pg=await br.newPage({viewport:{width:430,height:1100}});
  const errs=[];pg.on('pageerror',x=>errs.push(String(x)));pg.on('console',m=>{if(m.type()==='error'&&!/ERR_|Failed to load|fonts|net::/.test(m.text()))errs.push(m.text());});
- await pg.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.24-dev11'})});
+ await pg.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.27-dev16'})});
    const b=JSON.parse(r.request().postData());let out;
    if(b.action==='mgrLogin')out=e.X.mgrLogin(b.entityId,b.pin);else if(b.action==='mgrAttList')out=e.X.mgrAttList(b.entityId,b.pin,b.month);else if(b.action==='mgrAttDecide')out=e.X.mgrAttDecide(b.entityId,b.pin,b.kind,b.id,b.decision,b.note);
    else if(b.action==='mgrDashboard')out={ok:true,asOf:new Date().toISOString(),summary:{sales:0,orders:0,salesmen:1,newRetailers:0,newDistributors:0,target:0,achievement:null},incentives:[],team:[],products:[],distributors:[],note:''};

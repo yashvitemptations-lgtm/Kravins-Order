@@ -1,0 +1,60 @@
+// UI smoke: real expense.html (employee), manager.html Expenses tab and hr.html Expenses tab in Chromium, answered by the real server code on in-memory sheets (fake PINs, local only).
+const {mkEnv}=require('./hr_env.js');const {chromium}=require('playwright');const assert=require('assert'),path=require('path');
+const SHOTS=process.argv[2]||'/tmp';let STEP='start';
+const AD={pin:'0000'};const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r));return r;};
+(async()=>{
+ const e=mkEnv({now:'2026-03-20T06:00:00Z'});
+ const lv=e.sales.mk('Org_Levels');e.sales.sheets['Org_Levels']=lv;lv.d.push(['Code','Name','Rank','Track','Parents','RequireParent','Active','Notes'],['ASM','Area Sales Manager',3,'SALES','','No','Yes',''],['SM','Salesman',5,'SALES','ASM','No','Yes','']);
+ const en=e.sales.mk('Org_Entities');e.sales.sheets['Org_Entities']=en;en.d.push(['RowID','EntityID','Name','LevelCode','ParentID','LinkType','LinkID','From','To','Active'],['R1','E003','Test ASM','ASM','','','','2026-01-01','','Yes'],['R2','SMABD1','Vikas','SM','E003','','','2026-01-01','','Yes']);
+ ['Org_Coverage','Geo_Levels','Geo_Nodes'].forEach(x=>{e.sales.sheets[x]=e.sales.mk(x);e.sales.sheets[x].d.push(['h']);});
+ const sm=e.sales.mk('Master_Salesmen');e.sales.sheets['Master_Salesmen']=sm;sm.d.push(['ID'],['SMABD1','Vikas','+91 6350 573247','T1',1,'No','D001','Yes','9','','','M','A','Ahmedabad','Gujarat']);
+ const vl=e.sales.mk('Visit_Log');e.sales.sheets['Visit_Log']=vl;vl.d.push(['Visit ID','Date','Time','SM ID','SM Name','Party ID']);['02','03','04','05','06','09'].forEach(d=>vl.d.push(['V'+d,'2026-03-'+d,'09:10:00','SMABD1','x','P']));
+ e.X.setupHrSheet();e.X.hrSyncEmployees(AD);e.X.orgSetAccess('0000','Admin','E003','4321');ok(e.X.hrExpConfig(AD));
+ ok(e.X.hrExpAdvanceSave(Object.assign({},AD,{empId:'SMABD1',amount:500,date:'2026-03-01',reason:'trip float'})));
+ const br=await chromium.launch();const ctx=await br.newContext({viewport:{width:430,height:1100}});const pg=await ctx.newPage();
+ const errs=[];pg.on('pageerror',x=>errs.push(String(x)));pg.on('console',m=>{if(m.type()==='error'&&!/ERR_|Failed to load|fonts|net::/.test(m.text()))errs.push(m.text());});
+ pg.on('dialog',d=>{errs.push('unexpected dialog: '+d.message());d.dismiss();});
+ await ctx.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.27-dev16'})});
+   const b=JSON.parse(r.request().postData());let out;
+   if(b.action==='mgrLogin')out=e.X.mgrLogin(b.entityId,b.pin);else if(b.action==='mgrExpList')out=e.X.mgrExpList(b.entityId,b.pin,b.month);else if(b.action==='mgrExpDecide')out=e.X.mgrExpDecide(b.entityId,b.pin,b.claimId,b.decision,b.note,b.cuts);
+   else if(b.action==='mgrDashboard')out={ok:true,asOf:new Date().toISOString(),summary:{sales:0,orders:0,salesmen:1,newRetailers:0,newDistributors:0,target:0,achievement:null},incentives:[],team:[],products:[],distributors:[],note:''};
+   else{const fn=e.X[b.action];out=fn?fn(b):{ok:false,error:'no such action '+b.action};}
+   r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify(out)});});
+ const DEV=path.resolve(__dirname,'../../kravins-order-dev/');
+ try{
+ STEP='employee login';await pg.goto('file://'+DEV+'/expense.html');
+ await pg.fill('#lid','smabd1');await pg.fill('#lpin','1');await pg.click('#go');await pg.waitForFunction(()=>/Incorrect/.test(document.getElementById('lerr').textContent));
+ await pg.fill('#lpin','9');await pg.click('#go');await pg.waitForSelector('#app',{state:'visible'});await pg.fill('#per','2026-03');await pg.dispatchEvent('#per','change');await pg.waitForSelector('#e_date');
+ STEP='add DA';await pg.fill('#e_date','2026-03-05');await pg.selectOption('#e_cat','DA');await pg.fill('#e_city','Ahmedabad');await pg.click('[data-x=saveent]');await pg.waitForFunction(()=>/Saved/.test(document.getElementById('msg').textContent));
+ STEP='add km';await pg.selectOption('#e_cat','TA_KM');await pg.waitForSelector('#e_qty');await pg.fill('#e_date','2026-03-06');await pg.fill('#e_qty','30');await pg.click('[data-x=saveent]');await pg.waitForFunction(()=>/Saved/.test(document.getElementById('msg').textContent));
+ STEP='bill needed';await pg.selectOption('#e_cat','HOTEL');await pg.waitForSelector('#e_amt');await pg.fill('#e_date','2026-03-07');await pg.fill('#e_city','Surat');await pg.fill('#e_amt','1500');await pg.click('[data-x=saveent]');await pg.waitForFunction(()=>/Saved/.test(document.getElementById('msg').textContent));
+ let t=await pg.innerText('#body');assert.ok(t.includes('Entries for 2026-03')&&t.includes('Ahmedabad')&&t.includes('30 km'),t.slice(0,400));
+ STEP='submit refused without bill';await pg.click('[data-x=submit]');await pg.click('[data-x=submitgo]');await pg.waitForFunction(()=>/Bill number or photo needed/.test(document.getElementById('msg').textContent));
+ STEP='add bill number';await pg.click('[data-x=editent]:below(:text("Hotel"))>>nth=0').catch(()=>{});
+ const hotelBtn=await pg.$$('[data-x=editent]');await hotelBtn[hotelBtn.length-1].click();await pg.waitForSelector('#e_bno');await pg.fill('#e_bno','H-501');await pg.click('[data-x=saveent]');await pg.waitForFunction(()=>/Saved/.test(document.getElementById('msg').textContent));
+ await pg.screenshot({path:SHOTS+'/x1-employee.png',fullPage:true});
+ STEP='submit';await pg.click('[data-x=submit]');await pg.click('[data-x=submitgo]');await pg.waitForFunction(()=>/sent for approval/.test(document.getElementById('msg').textContent));
+ t=await pg.innerText('#body');assert.ok(t.includes('Waiting: manager')&&!t.includes('Add an expense'),'locked after submit: '+t.slice(0,300));
+ STEP='manager tab';await pg.goto('file://'+DEV+'/manager.html');
+ await pg.fill('#lid','E003');await pg.fill('#lpin','4321');await pg.evaluate(()=>doLogin());await pg.waitForSelector('#app',{state:'visible'});
+ await pg.fill('#per','2026-03');await pg.click('#tExp');await pg.waitForSelector('[data-x=exopen]');
+ await pg.click('[data-x=exopen]');await pg.waitForSelector('[data-x=exdec]');t=await pg.innerText('#body');assert.ok(t.includes('Vikas')&&t.includes('H-501'),t.slice(0,300));
+ STEP='manager cut needs reason';const hot=await pg.$$eval('input[id^=cut_]',els=>els.map(x=>x.id));await pg.fill('#'+hot[hot.length-1],'800');await pg.click('[data-x=exdec][data-v$="|approve"]');await pg.waitForFunction(()=>/reason/i.test(document.getElementById('msg').textContent));
+ await pg.fill('#'+hot[hot.length-1].replace('cut_','cutr_'),'Hotel cheaper');await pg.click('[data-x=exdec][data-v$="|approve"]');await pg.waitForFunction(()=>/MGR_APPROVED|now/.test(document.getElementById('msg').textContent));
+ await pg.screenshot({path:SHOTS+'/x2-manager.png',fullPage:true});
+ STEP='HR expenses tab';const hp=await ctx.newPage();hp.on('pageerror',x=>errs.push(String(x)));hp.on('dialog',d=>{errs.push('dialog '+d.message());d.dismiss();});await hp.setViewportSize({width:1200,height:1000});
+ await hp.goto('file://'+DEV+'/hr.html');await hp.fill('#lp','0000');await hp.click('text=Login →');await hp.waitForSelector('#tabs .tab');
+ assert.ok((await hp.innerText('#tabs')).includes('Expenses'),'Expenses tab present');
+ await hp.click('#tabs .tab:has-text("Expenses")');await hp.waitForSelector('#ex_month');await hp.fill('#ex_month','2026-03');await hp.click('button:has-text("Show")');await hp.waitForSelector('button:has-text("Open")');
+ await hp.click('button:has-text("Open")');await hp.waitForSelector('#ex_chan');t=await hp.innerText('#exDet');assert.ok(t.includes('Vikas')&&/Adjust open advance/.test(t),t.slice(0,400));
+ STEP='verify and pay';await hp.click('button:has-text("Verify bills")');await hp.waitForSelector('#ex_ref');await hp.fill('#ex_ref','UTR-1');await hp.click('button:has-text("Record payment")');await hp.waitForFunction(()=>/PAID/.test(document.getElementById('exDet').innerText));
+ await hp.screenshot({path:SHOTS+'/x3-hr.png',fullPage:true});
+ STEP='rules tab';await hp.click('button:has-text("Rates & rules")');await hp.waitForSelector('button:has-text("New policy")');await hp.click('button:has-text("New policy")');await hp.waitForSelector('#pl_rules');
+ await hp.fill('#pl_name','Seniors');await hp.fill('#pl_des','Manager');await hp.fill('#pl_rules','DA A=900 B=700 C=500\nKM CAR=10\nLIMIT FOOD 800\nFIXED CONV=3000\nMAXKM 250');await hp.click('button:has-text("Save policy")');await hp.waitForFunction(()=>/Seniors/.test(document.body.innerText));
+ STEP='bad rates refused with a clear message';await hp.click('button:has-text("New policy")');await hp.waitForSelector('#pl_rules');await hp.fill('#pl_name','Bad');await hp.fill('#pl_des','X');await hp.fill('#pl_rules','DA A=abc');await hp.click('button:has-text("Save policy")');await hp.waitForFunction(()=>/Cannot read/.test(document.getElementById('msg').textContent));
+ STEP='reports';await hp.click('button:has-text("Reports")');await hp.waitForSelector('text=By employee');await hp.screenshot({path:SHOTS+'/x4-rules-report.png',fullPage:true});
+ STEP='salesman app link';const sm2=require('fs').readFileSync(DEV+'/salesman.html','utf8');assert.ok(sm2.includes('openExpensePage()')&&sm2.includes("window.open('expense.html?id="),'link present');
+ assert.deepStrictEqual(errs,[],'page errors: '+errs.join(' | '));console.log('EXPENSE UI SMOKE PASSED');
+ }catch(x){console.log('FAILED at step:',STEP);await pg.screenshot({path:SHOTS+'/fail.png',fullPage:true});console.log(String(x).slice(0,700));console.log('errors:',errs.slice(0,3));process.exitCode=1;}
+ await br.close();
+})();

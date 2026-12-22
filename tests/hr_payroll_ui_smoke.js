@@ -16,7 +16,7 @@ const AD={pin:'0000'};const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r
  ok(e.X.hrPaySetting(Object.assign({},AD,{key:'COMPANY_NAME',value:'Kravins Foods'})));
  const br=await chromium.launch();const ctx=await br.newContext({viewport:{width:1200,height:1000},acceptDownloads:true});const pg=PG=await ctx.newPage();
  const errs=[];pg.on('pageerror',x=>errs.push(String(x)));pg.on('console',m=>{if(m.type()==='error'&&!/ERR_|Failed to load|fonts|net::/.test(m.text()))errs.push(m.text());});
- await ctx.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.25-dev14'})});
+ await ctx.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.27-dev16'})});
    const b=JSON.parse(r.request().postData());const fn=e.X[b.action];const out=fn?fn(b):{ok:false,error:'no such action '+b.action};
    r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify(out)});});
  const DEV=path.resolve(__dirname,'../../kravins-order-dev/');
@@ -37,14 +37,14 @@ const AD={pin:'0000'};const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r
  await pg.click('button:has-text("2. Submit for approval")');await pg.waitForSelector('button:has-text("3. Approve")');await pg.click('button:has-text("3. Approve")');await pg.waitForSelector('button:has-text("4. Freeze month")');
  await pg.fill('#py_over','Test ASM has no salary in this test');await pg.click('button:has-text("4. Freeze month")');await pg.waitForSelector('button:has-text("Reopen (needs a reason)")');
  assert.ok((await pg.innerText('#pyBody')).includes('FROZEN'),'frozen');
- STEP='payment and payslip';await pg.click('tr.cl:has-text("Ajay")');await pg.waitForSelector('#pm_amt');await pg.fill('#pm_ref','UTR-AJAY-1');await pg.click('button:has-text("Record payment")');await pg.waitForSelector('#pyDet:has-text("UTR-AJAY-1")');
+ STEP='payment and payslip';await pg.click('tr.cl:has-text("Ajay")');await pg.waitForSelector('#pm_amt');await pg.waitForTimeout(800);await pg.fill('#pm_ref','UTR-AJAY-1');await pg.click('button:has-text("Record payment")');await pg.waitForSelector('#pyDet:has-text("UTR-AJAY-1")');
  assert.ok((await pg.innerText('#pyBody')).includes('PAID'),'Ajay shows paid');
  await pg.click('#pyDet button:has-text("View payslip")');await pg.waitForSelector('#slipBox .slip');t=await pg.innerText('#slipBox');assert.ok(t.includes('Kravins Foods')&&t.includes('Ajay')&&t.includes('Net pay')&&t.includes('PAID'),'payslip content: '+t.slice(0,300));
  assert.ok(!t.includes('001234567890'),'no full account number on the payslip');await pg.screenshot({path:SHOTS+'/p3-payslip.png',fullPage:true});await pg.click('#slipClose');
  STEP='excel';const [dl]=await Promise.all([pg.waitForEvent('download'),pg.click('button:has-text("Download Excel")')]);assert.strictEqual(dl.suggestedFilename(),'payroll-2026-03.xlsx');await dl.saveAs(SHOTS+'/payroll-2026-03.xlsx');
  STEP='loans';await pg.click('button:has-text("Loans & advances")');await pg.waitForSelector('#ln_emp');await pg.selectOption('#ln_emp','SMABD2');await pg.fill('#ln_amt','3000');await pg.fill('#ln_inst','1000');await pg.fill('#ln_start','2026-04');await pg.fill('#ln_reason','Test advance');
  await pg.click('button:has-text("Save - goes for approval")');await pg.waitForSelector('tr:has-text("LN0001")');await pg.click('button:has-text("Approve")');await pg.waitForSelector('tr:has-text("LN0001"):has-text("ACTIVE")');await pg.screenshot({path:SHOTS+'/p4-loans.png',fullPage:true});
- STEP='items';await pg.click('button:has-text("One-off items")');await pg.waitForSelector('#it_emp');await pg.fill('#py_month','2026-04');await pg.click('button:has-text("Show")');await pg.waitForSelector('#it_emp');
+ STEP='items';await pg.click('button:has-text("One-off items")');await pg.waitForSelector('#it_emp');await pg.fill('#py_month','2026-04');await pg.click('button:has-text("Show")');await pg.waitForTimeout(1200);await pg.waitForSelector('#it_emp');
  await pg.selectOption('#it_emp','SMABD1');await pg.fill('#it_name','Festival bonus');await pg.fill('#it_amt','500');await pg.fill('#it_reason','Diwali');await pg.click('button:has-text("Save - goes for approval")');await pg.waitForSelector('tr:has-text("PI0001")');
  STEP='settings';await pg.click('button:has-text("Settings")');await pg.waitForSelector('#ps_basis');await pg.waitForSelector('#ps_incm');await pg.waitForSelector('#ps_incs');await pg.selectOption('#ps_incm','SEPARATE');await pg.selectOption('#ps_rule','AUTO');await pg.click('button:has-text("Save settings")');await pg.waitForSelector('#msg.ok');
  assert.ok((await pg.innerText('#msg')).includes('saved'),'settings saved');
