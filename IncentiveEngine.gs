@@ -53,17 +53,24 @@ var IncentiveCore = (function(){
     if (basis === 'ACCEPTED')   return s === 'accepted' || s === 'dispatched';
     return true; // BOOKED: everything not cancelled/rejected
   }
-  function buildFacts(orders, basis, range, products, unitRules, dispatchDates){
-    var seen = {}, out = [];
+  // extra (all optional): { acceptedDates:{oid:date}, acceptedQty:{oid:{code:qty}}, paidOrders:{oid:true}, paymentRule:'ANY'|'FULLY_PAID' }
+  function buildFacts(orders, basis, range, products, unitRules, dispatchDates, extra){
+    var seen = {}, out = [], ex = extra || {}, fullyPaid = ex.paymentRule === 'FULLY_PAID';
     (orders||[]).forEach(function(o){
       if (!statusCounts(o.status, basis)) return;
-      var d = (basis === 'DISPATCHED' && dispatchDates && dispatchDates[o.orderId]) ? dispatchDates[o.orderId] : o.date;
+      if (fullyPaid && !(ex.paidOrders && ex.paidOrders[o.orderId])) return;       // payment gate: only fully paid bills count
+      var d = o.date;
+      if (basis === 'DISPATCHED' && dispatchDates && dispatchDates[o.orderId]) d = dispatchDates[o.orderId];
+      else if (basis === 'ACCEPTED' && ex.acceptedDates && ex.acceptedDates[o.orderId]) d = ex.acceptedDates[o.orderId];
       if (!d || d < range.from || d > range.to) return;
       var txn = o.orderId + '|' + o.code + '|' + (o.line == null ? '' : o.line);
       if (seen[txn]) return; seen[txn] = 1;
-      var p = (products && products[o.code]) || {}, f = unitFactors(o.code, unitRules), q = Number(o.qty)||0;
+      var p = (products && products[o.code]) || {}, f = unitFactors(o.code, unitRules), q = Number(o.qty)||0, val = o.value != null ? Number(o.value) : 0;
+      // accepted / dispatched bases count only the quantity the distributor accepted (partial acceptance)
+      if ((basis === 'ACCEPTED' || basis === 'DISPATCHED') && ex.acceptedQty && ex.acceptedQty[o.orderId] && ex.acceptedQty[o.orderId][o.code] !== undefined && q > 0) {
+        var aq = Number(ex.acceptedQty[o.orderId][o.code]); if (aq >= 0 && aq <= q) { val = val * aq / q; q = aq; } }
       out.push({ txnId:txn, orderId:o.orderId, date:d, empId:o.empId, buyerId:o.buyerId, distributor:o.distributor||'', code:o.code,
-        qty:q, value:r2(o.value!=null?o.value:0), boxes:q*f.boxes, cartons:q*f.cartons, flavour:p.flavour||'', group:p.group||'' });
+        qty:q, value:r2(val), boxes:q*f.boxes, cartons:q*f.cartons, flavour:p.flavour||'', group:p.group||'' });
     });
     return out;
   }
@@ -185,6 +192,7 @@ var IncentiveCore = (function(){
       if (b.type === 'EVERY_N' && !(Number(b.every) > 0)) errs.push('Benefit ' + (i+1) + ': "every" must be above 0');
     });
     (function walk(c){ if (!c) return; (c.items||[]).forEach(function(x){ if (x.items) walk(x); else if (names.indexOf(x.metric) < 0) errs.push('Condition uses undefined metric "' + x.metric + '"'); }); })(def.conditions);
+    if (def.paymentRule && ['ANY','FULLY_PAID'].indexOf(def.paymentRule) < 0) errs.push('Payment rule must be ANY or FULLY_PAID');
     if (def.cap != null && !(Number(def.cap) >= 0)) errs.push('Maximum payout must be 0 or more');
     return errs;
   }
@@ -200,6 +208,7 @@ var INC_TABS = {
   'Incentive_Units':    ['Pattern','Boxes','Cartons','Note'],
   'Incentive_Results':  ['Key','Code','Version','EmpId','PeriodType','Period','Basis','Metrics','Amount','Explanation','Status','CalcAt','CalcBy'],
   'Incentive_Txn':      ['Key','Code','Period','EmpId','TxnId','OrderId','Date','Qty','Boxes','Cartons','Value'],
+  'Incentive_Payments': ['OrderID','InvoiceNo','InvoiceAmount','PaidAmount','PaidDate','Status','Reference','RecordedBy'],
   'Incentive_Audit':    ['Time','Code','Action','Actor','Before','After']
 };
 var INC_STATUSES = ['Draft','Pending Approval','Scheduled','Active','Suspended','Expired','Withdrawn'];
@@ -245,6 +254,16 @@ function incLoadOrders_(ss){
   rows.forEach(function(r, i){ if (!r[0]) return; out.push({ orderId:String(r[0]), date:incD_(r[1]), status:String(r[3]||''), empId:String(r[4]||'').trim(), buyerId:String(r[6]||''), code:String(r[10]||''), qty:Number(r[12])||0, value:Number(r[14])||0, distributor:String(r[19]||''), line:i }); });
   return out;
 }
+// Acceptance / dispatch moments come from Order_Status_Log (written by the distributor console actions). Orders older than the log fall back to the order date.
+function incStatusInfo_(ss){
+  var info = { acceptedDates:{}, acceptedQty:{} }, sh = ss.getSheetByName('Order_Status_Log'); if (!sh || sh.getLastRow() < 2) return info;
+  sh.getRange(2,1,sh.getLastRow()-1,6).getValues().forEach(function(r){
+    var oid = String(r[0]||''); if (!oid) return;
+    if (String(r[1]) === 'Accepted') { if (!info.acceptedDates[oid]) info.acceptedDates[oid] = incD_(r[2]); var q = incJson_(r[5], null); if (q && q.acceptedQtys) info.acceptedQty[oid] = q.acceptedQtys; }
+  }); return info; }
+function incPaidOrders_(ss){ var m = {}, sh = ss.getSheetByName('Incentive_Payments'); if (!sh || sh.getLastRow() < 2) return m;
+  sh.getRange(2,1,sh.getLastRow()-1,8).getValues().forEach(function(r){ var oid = String(r[0]||''); if (!oid) return; var inv = Number(r[2])||0, paid = Number(r[3])||0, st = String(r[5]||'').toLowerCase();
+    if (st === 'paid' || (inv > 0 && paid >= inv)) m[oid] = true; else if (st === 'unpaid' || st === 'partial') delete m[oid]; }); return m; }
 function incDispatchDates_(ss){ var m = {}, sh = ss.getSheetByName('Dispatch_Details'); if (!sh || sh.getLastRow() < 2) return m;
   sh.getRange(2,1,sh.getLastRow()-1,Math.min(10, sh.getLastColumn())).getValues().forEach(function(r){ if (r[0] && r[8]) m[String(r[0])] = incD_(r[8]); }); return m; }
 function incNewRetailers_(ss){ var sh = ss.getSheetByName('New_Parties'); if (!sh || sh.getLastRow() < 2) return [];
@@ -281,11 +300,11 @@ function incDefErrors_(scheme){
 function incCalcOne_(ss, scheme, emp, periodKey, shared){
   var range = IncentiveCore.periodRange(scheme.periodType, periodKey); if (!range) throw new Error('Invalid period ' + periodKey);
   var orders = shared.orders.filter(function(o){ return o.empId === emp.id; });
-  var facts = IncentiveCore.buildFacts(orders, scheme.basis, range, shared.products, shared.units, shared.dispatch);
+  var facts = IncentiveCore.buildFacts(orders, scheme.basis, range, shared.products, shared.units, shared.dispatch, { acceptedDates:shared.acceptedDates, acceptedQty:shared.acceptedQty, paidOrders:shared.paidOrders, paymentRule:(scheme.definition && scheme.definition.paymentRule) || 'ANY' });
   var res = IncentiveCore.run(scheme.definition, facts, { empId:emp.id, range:range, target:incTarget_(ss, scheme, emp, periodKey), newRetailers:shared.newRet, firstOrderValue:shared.firstOrder });
   return { res:res, facts:facts, range:range };
 }
-function incShared_(ss){ var orders = incLoadOrders_(ss); return { orders:orders, products:incLoadProducts_(ss), units:incLoadUnits_(ss), dispatch:incDispatchDates_(ss), newRet:incNewRetailers_(ss), firstOrder:incFirstOrderValue_(orders) }; }
+function incShared_(ss){ var orders = incLoadOrders_(ss), si = incStatusInfo_(ss); return { orders:orders, products:incLoadProducts_(ss), units:incLoadUnits_(ss), dispatch:incDispatchDates_(ss), newRet:incNewRetailers_(ss), firstOrder:incFirstOrderValue_(orders), acceptedDates:si.acceptedDates, acceptedQty:si.acceptedQty, paidOrders:incPaidOrders_(ss) }; }
 
 // ── endpoints ──
 function incList(pin){
