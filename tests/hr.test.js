@@ -1,27 +1,6 @@
 // Offline tests: HrEngine.gs pure rules + glue against in-memory spreadsheets (sales sheet + separate HR sheet).
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
-function mkBook(id){const sheets={};const mk=name=>{const d=[];const sh={name,d,getName:()=>name,getMaxRows:()=>d.length+10,getLastRow:()=>d.length,getLastColumn:()=>d.reduce((m,r)=>Math.max(m,r.length),0)||1,
- appendRow:r=>{d.push(r.slice());},setFrozenRows(){},
- getRange:(r,c,nr=1,nc=1)=>{const rg={
-  getValues:()=>{const o=[];for(let i=0;i<nr;i++){const row=[];for(let j=0;j<nc;j++){const v=(d[r-1+i]||[])[c-1+j];row.push(v===undefined?'':v);}o.push(row);}return o;},
-  getValue:()=>{const v=(d[r-1]||[])[c-1];return v===undefined?'':v;},
-  setValues:v=>{v.forEach((row,i)=>{d[r-1+i]=d[r-1+i]||[];row.forEach((x,j)=>{d[r-1+i][c-1+j]=x;});});return rg;},
-  setValue:x=>{d[r-1]=d[r-1]||[];d[r-1][c-1]=x;return rg;},setNumberFormat:()=>rg,setFontWeight:()=>rg,setBackground:()=>rg};return rg;}};return sh;};
- const ss={id,getId:()=>id,getUrl:()=>'https://docs.google.com/spreadsheets/d/'+id,getSheetByName:n=>sheets[n]||null,insertSheet:n=>sheets[n]=mk(n),getSheets:()=>Object.values(sheets),deleteSheet:sh=>{delete sheets[sh.name];}};
- ss.sheets=sheets;ss.mk=mk;return ss;}
-function mkEnv(){
-  const props={ADMIN_PIN:'0000'};const books={SALES:mkBook('SALES')};let n=0;
-  const ctx=vm.createContext({console,Logger:{log(){}},JSON,Date,Math,Object,Array,String,Number,RegExp,Error,
-   SpreadsheetApp:{openById:id=>{if(!books[id])throw new Error('no book '+id);return books[id];},create:t=>{const id='HR'+(++n);books[id]=mkBook(id);return books[id];}},
-   PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]===undefined?null:props[k],setProperty:(k,v)=>{props[k]=v;}})},
-   LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
-   Utilities:{DigestAlgorithm:{SHA_256:'s'},computeDigest:(a,t)=>Array.from(require('crypto').createHash('sha256').update(t).digest()),base64Encode:b=>Buffer.from(b).toString('base64'),
-     formatDate:(dt,tz,f)=>{const t=new Date(dt.getTime()+330*60000);return t.toISOString().slice(0,10);}}});
-  vm.runInContext("var SHEET_ID='SALES';",ctx);
-  vm.runInContext(fs.readFileSync(__dirname+'/../OrgStructure.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../SchemeEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../IncentiveEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../HrEngine.gs','utf8')+
-   ';this.X={HrCore,setupHrSheet,hrLogin,hrState,hrSyncEmployees,hrSaveEmployee,hrEmpEvent,hrEmpHistory,hrSaveComponent,hrSaveTemplate,hrSaveList,hrSaveSalary,hrSalaryDecide,hrSalaryOf,hrExportLog,hrSaveRole,hrSaveUser,hrSetSetting,hrAuditList,setupOrgSheets};',ctx);
-  return {X:ctx.X,props,books,sales:books.SALES};
-}
+const {mkEnv}=require('./hr_env.js');
 let n=0;const T=(name,f)=>{f();n++;console.log('PASS',name);};
 const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r));return r;},bad=(r,re)=>{assert.strictEqual(r.ok,false,JSON.stringify(r));assert.match(r.error,re);return r;};
 const AD={pin:'0000'};

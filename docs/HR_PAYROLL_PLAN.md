@@ -43,3 +43,10 @@ No code written for this module. Inspected: Code.gs, OrgStructure.gs, IncentiveE
 3. Who are HR, Accounts and Senior Management users (names/roles) and how many employees in total?
 4. Which employees are under PF / ESI / Professional Tax / TDS, and who is your CA for the rules?
 5. Release: ship payroll together with schemes + incentives, or after a one-month parallel run (recommended)?
+
+## Phase 1 build status (23-Dec-2026, DEV only)
+Built: HrEngine.gs (HrCore pure rules + glue), hr.html console. Separate restricted HR sheet created by `setupHrSheet` (ID kept in Script Property HR_SHEET_ID).
+Tabs (HR sheet only): HR_Employees, HR_EmpHistory, HR_Components, HR_Templates, HR_Salary, HR_Roles, HR_Users, HR_Settings, HR_Lists, HR_Audit.
+Decisions applied: roles/permissions and designations/departments/categories are data; salary lines snapshot names so renames never rewrite history; salary revisions are new dated rows; nobody approves their own salary; maker-checker is a setting (off by default); statutory deductions are NOT seeded (add as components later); TA/DA comes last from a fresh specification.
+Tests: hr.test.js (17), hr_ui_smoke.js (real hr.html in Chromium against the real server code on a fake sheet).
+Not built (later phases): attendance, leave, holidays, payroll, payslips, payments, Accounts console, incentive link, TA/DA, employee console. Existing Master_Salesmen bank columns remain in the sales sheet - clear them once payroll is live.
