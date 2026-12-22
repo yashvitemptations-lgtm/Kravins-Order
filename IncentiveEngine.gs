@@ -427,7 +427,10 @@ function incMyDashboard(smId, pin, periodKey){
     if (!incEmployees_(s).some(function(e){ return e.id === smId; })) return;
     var key = periodKey || IncentiveCore.periodKeyFor(s.periodType, today), c = incCalcOne_(ss, s, emp, key, shared);
     total += c.res.amount;
-    out.push({ code:s.code, name:s.name, period:key, from:c.range.from, to:c.range.to, basis:s.basis, status:'Estimated', estimated:c.res.amount, metrics:c.res.metrics, next:c.res.next, explanation:c.res.explanation, capped:c.res.capped });
+    var stored = incRows_(ss,'Incentive_Results').filter(function(r){ return r[0] === s.code + '|' + smId + '|' + key; })[0];
+    out.push({ code:s.code, name:s.name, description:s.description, period:key, from:c.range.from, to:c.range.to, basis:s.basis, paymentRule:(s.definition && s.definition.paymentRule) || 'ANY',
+      status: stored ? String(stored[10]) : 'ESTIMATED', estimated:c.res.amount, stored: stored ? { amount:Number(stored[8])||0, status:String(stored[10]), calcAt:String(stored[11]) } : null,
+      metrics:c.res.metrics, defs:s.definition.metrics, next:c.res.next, explanation:c.res.explanation, capped:c.res.capped, transactions:c.facts.length });
   });
   return { ok:true, incentives:out, total:IncentiveCore.r2(total), asOf:new Date().toISOString(), note:'Estimated from your orders. Final amount is verified by Admin.' };
 }

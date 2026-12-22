@@ -7,7 +7,7 @@
 // evaluateSchemes() is a PURE function: same input -> same output, no sheet access.
 // ═══════════════════════════════════════════════════════════════════════════
 
-var SCHEME_ENGINE_VERSION = '2026.12.22-2';
+var SCHEME_ENGINE_VERSION='2026.12.22-3';
 
 // ───────────────────────── Part A: RuleCore (generic) ─────────────────────────
 var RuleCore = {
