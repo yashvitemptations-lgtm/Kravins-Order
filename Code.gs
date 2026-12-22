@@ -90,6 +90,17 @@ function doPost(e) {
     else if (b.action === 'submitOrderV2')  r = submitOrderV2(b.order);      // DEV: scheme-aware submit
     else if (b.action === 'cancelOrderV2')  r = cancelOrderV2(b.orderId, b.reason, b.actor);
     else if (b.action === 'schemeList')      r = schemeList(b.pin);
+    else if (b.action === 'orgGet')            r = orgGet(b.pin);
+    else if (b.action === 'orgSaveLevel')      r = orgSaveLevel(b.pin, b.actor, b.level);
+    else if (b.action === 'orgAddEntity')      r = orgAddEntity(b.pin, b.actor, b.entity);
+    else if (b.action === 'orgMoveEntity')     r = orgMoveEntity(b.pin, b.actor, b.entityId, b.changes, b.from);
+    else if (b.action === 'orgEndEntity')      r = orgEndEntity(b.pin, b.actor, b.entityId, b.lastDay);
+    else if (b.action === 'orgImportExisting') r = orgImportExisting(b.pin, b.actor, b.from);
+    else if (b.action === 'orgSaveGeoLevel')   r = orgSaveGeoLevel(b.pin, b.actor, b.level);
+    else if (b.action === 'orgSaveGeo')        r = orgSaveGeo(b.pin, b.actor, b.node);
+    else if (b.action === 'orgSetCoverage')    r = orgSetCoverage(b.pin, b.actor, b.coverage);
+    else if (b.action === 'orgEndCoverage')    r = orgEndCoverage(b.pin, b.actor, b.rowId, b.lastDay);
+    else if (b.action === 'orgTeam')           r = orgTeam(b.pin, b.entityId, b.date, b.levelCode);
     else if (b.action === 'schemeSimulate')  r = schemeSimulate(b.pin, b.order, b.code);
     else if (b.action === 'schemeSave')      r = schemeSave(b.pin, b.actor, b.scheme);
     else if (b.action === 'schemeSetStatus') r = schemeSetStatus(b.pin, b.actor, b.code, b.status);
