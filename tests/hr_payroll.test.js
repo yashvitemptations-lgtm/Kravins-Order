@@ -213,7 +213,7 @@ T('roles: HR can prepare but not approve or pay; Accounts can pay but not prepar
  const H=e.books[e.props.HR_SHEET_ID];assert.ok(H.sheets['HR_Audit'].d.some(r=>r[1]==='PAY_CALC'&&/Hema/.test(r[2])),'actions are audited with the user\'s name');});
 T('Excel export: register, bank sheet, exceptions and payments agree with the payroll',()=>{
  const e=setup();toFrozen(e);ok(e.X.hrPayPaymentSave(Object.assign({},AD,{month:M,empId:'SMABD2',amount:1000,date:'2026-04-05',mode:'BANK',ref:'X1'})));
- const x=ok(e.X.hrPayExport(Object.assign({},AD,{month:M})));assert.strictEqual(x.status,'FROZEN');assert.strictEqual(x.register.length,4);assert.strictEqual(x.register[0].length,14);
+ const x=ok(e.X.hrPayExport(Object.assign({},AD,{month:M})));assert.strictEqual(x.status,'FROZEN');assert.strictEqual(x.register.length,4);assert.strictEqual(x.register[0].length,15);
  const tot=x.register.slice(1).reduce((s,r)=>s+r[9],0);near(tot,run(e).run.net,0.02);
  const b=x.bank.filter(r=>r[0]==='SMABD1')[0];assert.strictEqual(b[3],'001234567890','the bank sheet carries the full account number');assert.strictEqual(x.payments.length,2);assert.ok(x.exceptions.length>1);
  const s2=x.register.filter(r=>r[0]==='SMABD2')[0];assert.strictEqual(s2[12],1000);near(s2[13],s2[9]-1000,0.01);
@@ -231,5 +231,72 @@ T('pending leave blocks the month; resigning mid-month and mid-month revision ar
  const s=ok(e.X.hrSaveSalary(Object.assign({},AD,{empId:'SMABD2',effectiveFrom:'2026-03-16',reason:'hike',lines:[{comp:'BASIC',amount:24000},{comp:'HRA',amount:6000}]})));ok(e.X.hrSalaryDecide(Object.assign({},AD,{assignId:s.assignId,decision:'approve'})));
  calc(e);const c=line(e,'SMABD2');assert.ok(codes(c).includes('REVISED_IN_MONTH'));near(c.gross,30000,0.02,'structure at month end is used');
  const dd=e.books[e.props.HR_SHEET_ID];assert.ok(dd.sheets['HR_PayLines']);});
+
+// ───── Phase 4: approved incentive results flow into payroll ─────
+const full=(e,id,m)=>{const x=ok(e.X.hrPayLine(Object.assign({},AD,{month:m||M,empId:id}))).line;return Object.assign({},x,x.data);};
+const seedInc=(e,rows)=>{ // rows: [key,emp,period,amount,status]
+ ok(e.X.setupIncentiveSheets());const rs=e.sales.sheets['Incentive_Results'],po=e.sales.sheets['Incentive_Payouts']||null;
+ rows.forEach(r=>rs.d.push([r[0],'INC001',1,r[1],'MONTHLY',r[2],'SALES','{}',r[3],'x',r[4],'','t']));
+ return rs;};
+const approvedRow=(e,key,emp,per,amt)=>{ // approved amount recorded like the incentive workflow does
+ if(!e.sales.sheets['Incentive_Payouts']){ok(e.X.incWfList('0000','',''));}
+ e.sales.sheets['Incentive_Payouts'].d.push([key,'INC001',emp,per,amt,'Admin','2026-03-30','','','','','']);};
+T('Phase 4: approved incentive is added to the pay; not-yet-approved, held, future-period and zero results are left out',()=>{
+ const e=setup();seedInc(e,[['K1','SMABD1','2026-03',4000,'APPROVED'],['K2','SMABD1','2026-02',1500,'PAYABLE'],['K3','SMABD1','2026-03',999,'SUBMITTED'],['K4','SMABD1','2026-03',777,'HELD'],['K5','SMABD1','2026-04',555,'APPROVED'],['K6','SMABD2','2026-03',0,'APPROVED']]);
+ approvedRow(e,'K1','SMABD1','2026-03',4000);approvedRow(e,'K2','SMABD1','2026-02',1500);approvedRow(e,'K5','SMABD1','2026-04',555);approvedRow(e,'K6','SMABD2','2026-03',0);
+ calc(e);const l=full(e,'SMABD1');assert.deepStrictEqual(l.incentives.map(x=>x.key).sort(),['K1','K2']);
+ const inc=l.lines.filter(x=>x.source==='INCENTIVE_ENGINE')[0];assert.strictEqual(inc.amount,5500);assert.strictEqual(inc.flag,'');
+ assert.ok(codes(l).includes('INCENTIVE_INCLUDED'));near(l.gross,l.totals.fixedEarned+5500,0.02);
+ const ajay=full(e,'SMABD2');assert.deepStrictEqual(ajay.incentives,[]);assert.ok(!codes(ajay).includes('INCENTIVE_INCLUDED'));});
+T('Phase 4: a person whose structure has no incentive line still gets an Incentive line; SEPARATE mode adds nothing',()=>{
+ const e=setup();seedInc(e,[['K1','SMABD2','2026-03',3000,'APPROVED']]);approvedRow(e,'K1','SMABD2','2026-03',3000);
+ calc(e);let l=full(e,'SMABD2');const x=l.lines.filter(y=>y.comp==='INCENTIVE')[0];assert.strictEqual(x.amount,3000);assert.strictEqual(x.source,'INCENTIVE_ENGINE');near(l.gross,26000+3000,0.02);
+ ok(e.X.hrPaySetting(Object.assign({},AD,{key:'PAY_INCENTIVE_MODE',value:'SEPARATE'})));calc(e);l=full(e,'SMABD2');assert.deepStrictEqual(l.incentives,[]);near(l.gross,26000,0.02);
+ bad(e.X.hrPaySetting(Object.assign({},AD,{key:'PAY_INCENTIVE_MODE',value:'MAYBE'})),/PAYROLL or SEPARATE/);
+ bad(e.X.hrPaySetting(Object.assign({},AD,{key:'PAY_INCENTIVE_STATUSES',value:'SUBMITTED'})),/APPROVED, PAYABLE/);
+ ok(e.X.hrPaySetting(Object.assign({},AD,{key:'PAY_INCENTIVE_MODE',value:'PAYROLL'})));ok(e.X.hrPaySetting(Object.assign({},AD,{key:'PAY_INCENTIVE_STATUSES',value:'PAYABLE'})));calc(e);assert.deepStrictEqual(full(e,'SMABD2').incentives,[],'APPROVED is not taken when only PAYABLE is allowed');});
+const toFrozenInc=e=>{calc(e);ok(flow(e,'verify',{override:'t'}));ok(flow(e,'submit'));ok(flow(e,'approve'));return ok(flow(e,'freeze',{override:'t'}));};
+T('Phase 4: freeze links the result; nothing is counted twice - not in another month, not in the incentive screens',()=>{
+ const e=setup();seedInc(e,[['K1','SMABD1','2026-03',4000,'APPROVED']]);approvedRow(e,'K1','SMABD1','2026-03',4000);
+ toFrozenInc(e);const links=e.X.hrPayIncentLinksAll_();assert.strictEqual(links.K1.month,'2026-03');assert.strictEqual(links.K1.status,'TAKEN');
+ const a=ok(e.X.hrPayCalculate(Object.assign({},AD,{month:'2026-04'})));const l4=full(e,'SMABD1','2026-04');assert.deepStrictEqual(l4.incentives,[],'already taken in March');
+ const w=e.X.incWfAct('0000','Boss','hold',['K1'],{reason:'x'});assert.strictEqual(w.results[0].ok,false);assert.match(w.results[0].error,/Already included in payroll 2026-03/);
+ bad(e.X.incAdjust('0000','Boss','K1',100,'late'),/Already included in payroll 2026-03/);
+ assert.strictEqual(e.sales.sheets['Incentive_Results'].d[1][10],'APPROVED','still approved until the salary is paid');});
+T('Phase 4: freeze refuses when an incentive changed after the calculation; recalculating fixes it',()=>{
+ const e=setup();seedInc(e,[['K1','SMABD1','2026-03',4000,'APPROVED']]);approvedRow(e,'K1','SMABD1','2026-03',4000);
+ calc(e);ok(flow(e,'verify',{override:'t'}));ok(flow(e,'submit'));ok(flow(e,'approve'));
+ e.sales.sheets['Incentive_Results'].d[1][10]='HELD';
+ bad(flow(e,'freeze',{override:'t'}),/no longer approved \(HELD\)/);
+ e.sales.sheets['Incentive_Results'].d[1][10]='APPROVED';e.sales.sheets['Incentive_Adjustments']=e.sales.sheets['Incentive_Adjustments']||e.sales.mk('Incentive_Adjustments');
+ e.sales.sheets['Incentive_Adjustments'].d.push(['ADJ1','K1','INC001','SMABD1','2026-03',-500,'ADJUSTMENT','r','x','']);
+ bad(flow(e,'freeze',{override:'t'}),/changed from 4000 to 3500/);
+ assert.strictEqual(Object.keys(e.X.hrPayIncentLinksAll_()).length,0,'nothing was linked by the refused freezes');
+ calc(e);ok(flow(e,'verify',{override:'t'}));ok(flow(e,'submit'));ok(flow(e,'approve'));ok(flow(e,'freeze',{override:'t'}));
+ near(full(e,'SMABD1').incentives[0].amount,3500,0.001);});
+T('Phase 4: incentive becomes PAID in the incentive module only when the salary is fully paid; part payment changes nothing there',()=>{
+ const e=setup();seedInc(e,[['K1','SMABD1','2026-03',4000,'APPROVED'],['K2','SMABD1','2026-02',1500,'PAYABLE']]);approvedRow(e,'K1','SMABD1','2026-03',4000);approvedRow(e,'K2','SMABD1','2026-02',1500);
+ toFrozenInc(e);const net=ok(e.X.hrPayLine(Object.assign({},AD,{month:M,empId:'SMABD1'}))).line.net;
+ ok(e.X.hrPayPaymentSave(Object.assign({},AD,{month:M,empId:'SMABD1',amount:1000,date:'2026-04-05',mode:'BANK',ref:'P1'})));
+ assert.strictEqual(e.sales.sheets['Incentive_Results'].d[1][10],'APPROVED');assert.strictEqual(e.X.hrPayIncentLinksAll_().K1.status,'TAKEN');
+ const r=ok(e.X.hrPayPaymentSave(Object.assign({},AD,{month:M,empId:'SMABD1',amount:Math.round((net-1000)*100)/100,date:'2026-04-06',mode:'BANK',ref:'P2'})));near(r.balance,0,0.005);
+ assert.strictEqual(e.sales.sheets['Incentive_Results'].d[1][10],'PAID');assert.strictEqual(e.sales.sheets['Incentive_Results'].d[2][10],'PAID');
+ const po=e.sales.sheets['Incentive_Payouts'].d;assert.strictEqual(po[1][8],'PAYROLL 2026-03 P2');assert.strictEqual(po[1][9],4000);assert.strictEqual(po[2][9],1500);assert.strictEqual(po[1][10],'Admin');
+ assert.strictEqual(e.X.hrPayIncentLinksAll_().K1.status,'PAID');
+ const wf=e.sales.sheets['Incentive_Workflow'].d.filter(x=>x[1]==='K1'&&x[6]==='PAID');assert.strictEqual(wf.length,1);assert.match(wf[0][8],/through payroll/);
+ const again=ok(e.X.hrPayCalculate(Object.assign({},AD,{month:'2026-04'})));assert.deepStrictEqual(full(e,'SMABD1','2026-04').incentives,[]);});
+T('Phase 4: reopening an unpaid month releases the incentive again; a month with payments cannot be reopened',()=>{
+ const e=setup();seedInc(e,[['K1','SMABD1','2026-03',4000,'APPROVED']]);approvedRow(e,'K1','SMABD1','2026-03',4000);
+ toFrozenInc(e);assert.strictEqual(e.X.hrPayIncentLinksAll_().K1.status,'TAKEN');
+ ok(flow(e,'reopen',{note:'fix'}));assert.strictEqual(Object.keys(e.X.hrPayIncentLinksAll_()).length,0,'link voided');
+ calc(e);assert.strictEqual(full(e,'SMABD1').incentives.length,1,'taken again in the recalculated month');});
+T('Phase 4: payslip lists each incentive; Excel register shows the included incentive; old sheets get the new tab and settings on first use',()=>{
+ const e=setup();seedInc(e,[['K1','SMABD1','2026-03',4000,'APPROVED']]);approvedRow(e,'K1','SMABD1','2026-03',4000);toFrozenInc(e);
+ const s=ok(e.X.hrPayslip(Object.assign({},AD,{month:M,empId:'SMABD1'})));assert.strictEqual(s.incentives.length,1);assert.match(s.incentives[0].name,/Incentive INC001 \(2026-03\)/);assert.strictEqual(s.incentives[0].amount,4000);assert.strictEqual(s.incentives[0].pending,false);
+ const x=ok(e.X.hrPayExport(Object.assign({},AD,{month:M})));assert.strictEqual(x.register[0][14],'Incentive included');assert.strictEqual(x.register.filter(r=>r[0]==='SMABD1')[0][14],4000);
+ const hr=e.books[e.props.HR_SHEET_ID];assert.ok(hr.sheets['HR_PayIncent']);
+ // a sheet that finished the first payroll step earlier (no PAY_INIT2, no link tab) is upgraded on first use
+ const e2=setup();const h2=e2.books[e2.props.HR_SHEET_ID];delete h2.sheets['HR_PayIncent'];h2.sheets['HR_Settings'].d=h2.sheets['HR_Settings'].d.filter(r=>r[0]!=='PAY_INIT2'&&r[0]!=='PAY_INCENTIVE_MODE'&&r[0]!=='PAY_INCENTIVE_STATUSES');
+ const cfg=ok(e2.X.hrPayConfig(AD));assert.strictEqual(cfg.settings.incMode,'PAYROLL');assert.strictEqual(cfg.settings.incStatuses,'APPROVED,PAYABLE');assert.ok(h2.sheets['HR_PayIncent']);});
 
 console.log('\n'+n+' tests passed');

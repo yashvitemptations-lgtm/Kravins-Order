@@ -76,6 +76,32 @@ function incResultView_(r, names, pay, adj){
     explanation:String(r[9] || ''), calcAt:String(r[11] || '') };
 }
 
+// ── payroll link (Phase 4) ──
+// results already inside a payroll: key -> {month,status}. Returns {} when payroll is not set up (nothing is blocked then).
+function incPayrollLinks_(){ try { return typeof hrPayIncentLinksAll_ === 'function' ? hrPayIncentLinksAll_() : {}; } catch (e) { return {}; } }
+// called by payroll (already inside its lock) once an employee's salary is fully paid: the incentive results inside it become PAID.
+// items: [{key, amount}]. Nothing is written unless every result can be marked.
+function incPayrollMarkPaid_(ss, items, payDate, ref, actor){
+  incWfEnsure_(ss);
+  var resSh = ss.getSheetByName('Incentive_Results'), res = incRows_(ss,'Incentive_Results'), idx = {}; res.forEach(function(r, i){ idx[String(r[0])] = i; });
+  var pay = incPayoutMap_(ss), paySh = ss.getSheetByName('Incentive_Payouts'), now = new Date(), plan = [];
+  for (var n = 0; n < items.length; n++) {
+    var key = String(items[n].key), i = idx[key];
+    if (i === undefined) return { ok:false, error:'Result ' + key + ' not found' };
+    var st = String(res[i][10]); if (st === 'PAID') continue;
+    if (st !== 'APPROVED' && st !== 'PAYABLE') return { ok:false, error:'Result ' + key + ' is ' + st + ' and cannot be marked paid' };
+    if (!pay[key]) return { ok:false, error:'No approved amount recorded for result ' + key };
+    plan.push({ key:key, i:i, st:st, p:pay[key], amount:IncWf.r2((Number(pay[key].row[4]) || 0) + (incAdjSums_(ss)[key] || 0)) });
+  }
+  plan.forEach(function(x){
+    var row = res[x.i], prow = x.p.row.slice(); prow[7] = payDate; prow[8] = ref; prow[9] = x.amount; prow[10] = actor; prow[11] = now;
+    paySh.getRange(x.p.line,1,1,12).setValues([prow]); resSh.getRange(x.i + 2, 11).setValue('PAID');
+    incWfLog_(ss, x.key, String(row[1]), String(row[3]), incPer_(row[5], row[4]), x.st, 'PAID', actor, 'Paid through payroll', ref, x.amount);
+  });
+  if (plan.length) incAudit_(ss, '', 'WF_PAYROLL_PAID', actor, '', plan.length + ' result(s) paid through payroll');
+  return { ok:true, count:plan.length };
+}
+
 // ── endpoints ──
 function incWfList(pin, code, period){
   if (!incAdminOk_(pin)) return { ok:false, error:'Incorrect admin PIN' };
@@ -105,11 +131,12 @@ function incWfAct(pin, actor, action, keys, d){
     var pay = incPayoutMap_(ss), paySh = ss.getSheetByName('Incentive_Payouts'), adj = incAdjSums_(ss), wf = incWfRows_(ss,'Incentive_Workflow');
     var lastSubmitter = {}; wf.forEach(function(r){ if (String(r[6]) === 'SUBMITTED') lastSubmitter[String(r[1])] = String(r[7]).trim().toLowerCase(); });
     var usedRef = {}; Object.keys(pay).forEach(function(k){ var p = pay[k].row; if (p[8]) usedRef[String(p[2]) + '|' + String(p[8]).trim().toLowerCase()] = k; });
-    var results = [], done = 0, now = new Date();
+    var results = [], done = 0, now = new Date(), plinks = incPayrollLinks_();
     keys.forEach(function(key){
       key = String(key); var i = idx[key];
       function fail(m){ results.push({ key:key, ok:false, error:m }); }
       if (i === undefined) return fail('Result not found');
+      if (plinks[key]) return fail('Already included in payroll ' + plinks[key].month + ' - it is paid and managed there');
       var row = res[i], st = String(row[10]), emp = String(row[3]), code = String(row[1]), per = incPer_(row[5], row[4]);
       var err = IncWf.check(action, st, d); if (err) return fail(err);
       if (action === 'approve' && incMakerChecker_() && lastSubmitter[key] === actor.toLowerCase()) return fail('Maker-checker is on: the person who submitted cannot approve');
@@ -147,6 +174,7 @@ function incAdjust(pin, actor, key, amount, reason){
     var ss = SpreadsheetApp.openById(SHEET_ID); incWfEnsure_(ss);
     var row = null; incRows_(ss,'Incentive_Results').forEach(function(r){ if (String(r[0]) === String(key)) row = r; });
     if (!row) return { ok:false, error:'Result not found' };
+    var plk = incPayrollLinks_()[String(key)]; if (plk) return { ok:false, error:'Already included in payroll ' + plk.month + ' - correct it with a one-off item in payroll instead' };
     var st = String(row[10]); if (['APPROVED','PAYABLE','PAID'].indexOf(st) < 0) return { ok:false, error:'Adjustments are only for approved, payable or paid results (this one is ' + st + ')' };
     var pay = incPayoutMap_(ss)[String(key)], approved = pay ? Number(pay.row[4]) || 0 : 0, sofar = incAdjSums_(ss)[String(key)] || 0;
     if (approved + sofar + amount < 0) return { ok:false, error:'The adjustment would take the total below zero' };

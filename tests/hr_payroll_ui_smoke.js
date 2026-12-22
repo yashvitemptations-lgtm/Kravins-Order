@@ -29,7 +29,7 @@ const AD={pin:'0000'};const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r
  let t=await pg.innerText('#pyBody');assert.ok(t.includes('Vikas')&&t.includes('Ajay')&&t.includes('Test ASM'),'three people listed');assert.ok(/DRAFT/.test(t),'status draft');assert.ok(/serious/.test(t),'serious problem shown for the manager with no salary');
  await pg.screenshot({path:SHOTS+'/p1-run.png',fullPage:true});
  STEP='detail and LOP';await pg.click('tr.cl:has-text("Vikas")');await pg.waitForSelector('#pyDet');
- t=await pg.innerText('#pyDet');assert.ok(t.includes('Absent days (18)'),'18 absent days: '+t.slice(0,400));assert.ok(t.includes('incentive - not linked yet'),'incentive flagged');
+ t=await pg.innerText('#pyDet');assert.ok(t.includes('Absent days (18)'),'18 absent days: '+t.slice(0,400));assert.ok(t.includes('no approved incentive this month'),'incentive flagged');
  await pg.click('button:has-text("Mark all open days as loss of pay")');await pg.waitForFunction(()=>{const d=document.getElementById('pyDet');return d&&/Loss of pay days\s*\n?\s*18/.test(d.innerText);});
  t=await pg.innerText('#pyDet');assert.ok(/Loss of pay days\s*\n?\s*18/.test(t),'18 LOP days: '+t.slice(0,300));await pg.screenshot({path:SHOTS+'/p2-detail.png',fullPage:true});
  STEP='workflow';await pg.click('button:has-text("1. Verify")');await pg.waitForSelector('#msg.er');assert.ok((await pg.innerText('#msg')).includes('serious problem'),'blocked without a reason');
@@ -46,7 +46,7 @@ const AD={pin:'0000'};const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r
  await pg.click('button:has-text("Save - goes for approval")');await pg.waitForSelector('tr:has-text("LN0001")');await pg.click('button:has-text("Approve")');await pg.waitForSelector('tr:has-text("LN0001"):has-text("ACTIVE")');await pg.screenshot({path:SHOTS+'/p4-loans.png',fullPage:true});
  STEP='items';await pg.click('button:has-text("One-off items")');await pg.waitForSelector('#it_emp');await pg.fill('#py_month','2026-04');await pg.click('button:has-text("Show")');await pg.waitForSelector('#it_emp');
  await pg.selectOption('#it_emp','SMABD1');await pg.fill('#it_name','Festival bonus');await pg.fill('#it_amt','500');await pg.fill('#it_reason','Diwali');await pg.click('button:has-text("Save - goes for approval")');await pg.waitForSelector('tr:has-text("PI0001")');
- STEP='settings';await pg.click('button:has-text("Settings")');await pg.waitForSelector('#ps_basis');await pg.selectOption('#ps_rule','AUTO');await pg.click('button:has-text("Save settings")');await pg.waitForSelector('#msg.ok');
+ STEP='settings';await pg.click('button:has-text("Settings")');await pg.waitForSelector('#ps_basis');await pg.waitForSelector('#ps_incm');await pg.waitForSelector('#ps_incs');await pg.selectOption('#ps_incm','SEPARATE');await pg.selectOption('#ps_rule','AUTO');await pg.click('button:has-text("Save settings")');await pg.waitForSelector('#msg.ok');
  assert.ok((await pg.innerText('#msg')).includes('saved'),'settings saved');
  STEP='employee payslip page';const pg2=PG=await ctx.newPage();const errs2=[];pg2.on('pageerror',x=>errs2.push(String(x)));
  await pg2.goto('file://'+DEV+'/payslip.html?id=SMABD1');assert.strictEqual(await pg2.inputValue('#i_id'),'SMABD1');await pg2.fill('#i_pin','9');await pg2.click('button:has-text("Log in")');await pg2.waitForSelector('.m');

@@ -32,12 +32,13 @@ var HR_TABS = {
   'HR_LoanRec':     ['LoanID','Month','Amount','Kind','Reason','By','At'],
   'HR_PayItems':    ['ItemID','EmpID','Month','Kind','Name','Amount','Reason','Status','CreatedBy','CreatedAt','DecidedBy','DecidedAt','Applied'],
   'HR_PayPayments': ['PayID','Month','EmpID','Amount','Date','Mode','Ref','Remarks','By','At'],
+  'HR_PayIncent':   ['Key','Month','EmpID','Code','Period','Amount','Status','At','By'],
   'HR_AttCorr':       ['CorrID','EmpID','Date','Type','Reason','Original','Status','CreatedBy','CreatedAt','MgrBy','MgrAt','MgrNote','HrBy','HrAt','HrNote']
 };
 // columns (1-based) kept as text so Sheets never turns IDs, dates, phone and account numbers into numbers/dates
 var HR_TEXTCOLS = { 'HR_Employees':[1,6,8,19,20,21], 'HR_EmpHistory':[2,4], 'HR_Salary':[1,2,3,4,5], 'HR_Users':[1,6], 'HR_Templates':[1],
   'HR_AttPolicies':[1,4,6,8,9], 'HR_LeaveTypes':[1], 'HR_LeavePolicies':[1,4,5], 'HR_Holidays':[1], 'HR_LeaveReq':[1,2,4,5], 'HR_AttCorr':[1,2,3],
-  'HR_PayRuns':[1], 'HR_PayLines':[1,2], 'HR_PayLop':[1,2,3], 'HR_Loans':[1,2,6], 'HR_LoanRec':[1,2], 'HR_PayItems':[1,2,3,13], 'HR_PayPayments':[1,2,3,5] };
+  'HR_PayRuns':[1], 'HR_PayLines':[1,2], 'HR_PayLop':[1,2,3], 'HR_Loans':[1,2,6], 'HR_LoanRec':[1,2], 'HR_PayItems':[1,2,3,13], 'HR_PayPayments':[1,2,3,5], 'HR_PayIncent':[1,2,3,4,5,7] };
 
 // ── pure rules (no Google services; fully testable offline) ──
 var HrCore = (function(){
