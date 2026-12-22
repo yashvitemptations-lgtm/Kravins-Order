@@ -342,6 +342,23 @@ function hrAttSummary(b){
   });
   return { ok:true, month:ym, rows:rows };
 }
+// everything for one month in one go, for the Excel download: summary, day-by-day codes, leave requests, corrections and holidays
+function hrAttExport(b){
+  var g = hrAttGate_(b, 'att.view'); if (g.fail) return g.fail; var ss = g.ss;
+  var ym = String(b.month || hrToday_().slice(0,7)); if (!/^\d{4}-\d{2}$/.test(ym)) return { ok:false, error:'Month must look like 2026-12' };
+  var mr = AttCore.monthRange(ym), sh = hrAttShared_(ss, mr.from, mr.to), ids = sh.emps.order.filter(function(i){ return sh.emps.map[i].status === 'Active' || sh.emps.map[i].status === 'Notice'; });
+  var visits = hrAttVisits_(ids, mr.from, mr.to), dates = null, set = {}, mg = hrManagers_();
+  var rows = ids.map(function(i){
+    var emp = sh.emps.map[i], ctx = hrAttCtx_(ss, sh, emp, mr.from, mr.to, visits), days = AttCore.month(ctx, mr.from, mr.to); if (!dates) dates = days.map(function(d){ return d.date; }); set[i] = 1;
+    return { empId:i, name:emp.name, designation:emp.designation, department:emp.department, manager:(mg[i] || {}).manager || '', policy:ctx._pol.policyId, source:ctx._pol.source,
+      summary:AttCore.summarize(days, ctx._pol.lateMarksPerHalf, sh.today), codes:days.map(function(d){ return d.code; }), firstVisit:days.map(function(d){ return d.first ? String(d.first).slice(0, 5) : ''; }) };
+  });
+  function nm(x){ var e = sh.emps.map[x.empId]; x.name = e ? e.name : x.empId; return x; }
+  var leaves = sh.req.filter(function(r){ return set[r.empId] && r.from <= mr.to && r.to >= mr.from; }).map(nm), corr = sh.corr.filter(function(c){ return set[c.empId] && c.date >= mr.from && c.date <= mr.to; }).map(nm);
+  var hol = []; Object.keys(sh.holidays || {}).sort().forEach(function(d){ if (d >= mr.from && d <= mr.to) hol.push({ date:d, name:sh.holidays[d] }); });
+  hrAudit_(ss, 'EXPORT', g.a.actor, 'attendance ' + ym, null, { rows:rows.length });
+  return { ok:true, month:ym, asOf:sh.today, dates:dates || [], rows:rows, leaves:leaves, corrections:corr, holidays:hol };
+}
 function hrLeaveList(b){
   var g = hrAttGate_(b, 'att.view'); if (g.fail) return g.fail; var ss = g.ss, sh = hrAttShared_(ss, '', ''), want = String(b.status || '');
   function pick(x){ return (!want || (want === 'PENDING' ? (x.status === 'PENDING_MGR' || x.status === 'PENDING_HR') : x.status === want)) && (!b.empId || x.empId === b.empId); }

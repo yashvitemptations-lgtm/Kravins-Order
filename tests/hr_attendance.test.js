@@ -286,4 +286,15 @@ T('self-service: salesman and manager use own ID+PIN, act only on own record, ca
  // someone with no HR record cannot use it
  {const d=e.books[e.props.HR_SHEET_ID].sheets['HR_Employees'].d;const i=d.findIndex(r=>r[0]==='SMABD2');d.splice(i,1);}
  bad(e.X.selfLogin({empId:'SMABD2',pin:'9'}),/not in the HR employee list/);});
+T('Excel export data: one month for everyone - summary, day codes, leave, corrections, holidays; permission and audit',()=>{
+ const e=setup(),H=e.books[e.props.HR_SHEET_ID];ok(e.X.hrSaveHoliday(Object.assign({},AD,{date:'2026-03-10',name:'Fest'})));
+ ok(e.X.hrLeaveSave(Object.assign({},AD,{empId:'SMABD1',code:'CL',from:'2026-03-11',to:'2026-03-11',reason:'x',approveNow:true})));
+ ok(e.X.hrCorrSave(Object.assign({},AD,{empId:'SMABD1',type:'PRESENT',date:'2026-03-13',reason:'y',approveNow:true})));
+ const x=ok(e.X.hrAttExport(Object.assign({},AD,{month:'2026-03'})));
+ assert.strictEqual(x.dates.length,31);const v=x.rows.filter(r=>r.empId==='SMABD1')[0];assert.strictEqual(v.codes.length,31);assert.strictEqual(v.codes[9],'H');assert.ok(['L','HL'].includes(v.codes[10]));assert.strictEqual(v.codes[12],'PC');assert.strictEqual(v.codes[3],'P');assert.strictEqual(v.firstVisit[3],'09:10');
+ assert.strictEqual(v.summary.present,7,'6 visit days + the corrected 13th: '+JSON.stringify(v.summary));
+ assert.strictEqual(x.holidays.length,1);assert.strictEqual(x.leaves.length,1);assert.strictEqual(x.corrections.length,1);assert.ok(x.rows.every(r=>r.codes.length===31));
+ assert.ok(H.sheets['HR_Audit'].d.some(r=>r[1]==='EXPORT'),'export is logged');
+ ok(e.X.hrSaveUser(Object.assign({},AD,{user:{userId:'ACC',name:'Acc',roleCode:'ACCOUNTS',pin:'2222'}})));ok(e.X.hrAttExport({userId:'ACC',pin:'2222',month:'2026-03'}));
+ bad(e.X.hrAttExport({userId:'ACC',pin:'0',month:'2026-03'}),/Incorrect/);bad(e.X.hrAttExport(Object.assign({},AD,{month:'March'})),/Month must/);});
 console.log('\n'+n+' tests passed');
