@@ -22,8 +22,8 @@ function mkEnv(){
     Utilities:{getUuid:()=>'u'+Math.random().toString(36).slice(2),
       formatDate:(dt,tz,f)=>{const t=new Date(dt.getTime()+330*60000);const y=t.getUTCFullYear(),m=pad(t.getUTCMonth()+1),dd=pad(t.getUTCDate());
         return f==='yyyy-MM-dd'?`${y}-${m}-${dd}`:f==='yyyy-MM'?`${y}-${m}`:f==='HH:mm:ss'?`${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}:${pad(t.getUTCSeconds())}`:`${y}-${m}-${dd}`;}}});
-  vm.runInContext(fs.readFileSync(__dirname+'/../Code.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../SchemeEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../IncentiveEngine.gs','utf8')+
-   ';this.X={setupIncentiveSheets,incList,incSave,incSetStatus,incSimulate,incCalculate,incResults,incMyDashboard,submitOrderV2,cancelOrderV2,setupSchemeSheets,getOrderSchemes,schemePreview,schemeList,schemeSave,schemeSetStatus,schemeDuplicate,schemeAudit,schemeReport,distBenefits,dispatchBenefit,schemeSimulate};',ctx);
+  vm.runInContext(fs.readFileSync(__dirname+'/../Code.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../SchemeEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../IncentiveEngine.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../IncentiveWorkflow.gs','utf8')+'\n'+fs.readFileSync(__dirname+'/../OrgStructure.gs','utf8')+
+   ';this.X={setupIncentiveSheets,incList,incSave,incSetStatus,incSimulate,incCalculate,incResults,incMyDashboard,submitOrderV2,cancelOrderV2,setupSchemeSheets,getOrderSchemes,schemePreview,schemeList,schemeSave,schemeSetStatus,schemeDuplicate,schemeAudit,schemeReport,distBenefits,dispatchBenefit,schemeSimulate,incWfList,incWfAct,incAdjust,incPeriod,incStatement,incLiability,setupOrgSheets,orgAddEntity,orgMoveEntity};',ctx);
   ctx.verifyPin=(id,pin,role)=> role==='sm' ? (pin==='9999'?{ok:true,id}:{ok:false}) : role==='dist' && ((id==='D001'&&pin==='1111')||(id==='D002'&&pin==='2222')) ? {ok:true,id,name:'Dist '+id} : {ok:false,error:'Incorrect PIN'};
   const X=ctx.X;
   const SM=mkSheet('Master_Salesmen');sheets['Master_Salesmen']=SM;
@@ -92,4 +92,71 @@ T('salesman dashboard: own PIN, own data, active incentives only, estimated labe
 T('scope: selected salesmen, excluded salesmen',()=>{const e=mkEnv();e.line('O1','2026-12-03','Pending','SMABD1','R1','KCTM01B006',10,12000);e.line('O2','2026-12-03','Pending','SMABD2','R2','KCTM01B006',10,12000);
  assert.strictEqual(ok(e.X.incSimulate(P,sch({scope:{employees:['SMABD2']}}),'','2026-12')).results.length,1);assert.strictEqual(ok(e.X.incSimulate(P,sch({scope:{employees:'ALL',exclude:['SMABD2']}}),'','2026-12')).results[0].empId,'SMABD1');});
 T('every change audited',()=>{const e=mkEnv();ok(e.X.incSave(P,A,sch()));ok(e.X.incSetStatus(P,A,'INC001','Active'));ok(e.X.incCalculate(P,A,'INC001','2026-12'));assert.ok(e.sheets['Incentive_Audit'].d.length>=4);});
+
+// ───────── approval / payout / period close / statement ─────────
+const mkCalc=(over)=>{const e=mkEnv();e.line('O1','2026-12-03','Pending','SMABD1','R1','KCTM01B006',10,12000);ok(e.X.incSave(P,A,sch()));ok(e.X.incSetStatus(P,A,'INC001','Active'));ok(e.X.incCalculate(P,A,'INC001','2026-12'));return e;};
+const K1='INC001|SMABD1|2026-12';
+const act=(e,a,keys,who='Ops',d={})=>e.X.incWfAct(P,who,a,keys,d);
+const toStatus=(e,st,who='Ops')=>{const chain=['verify','submit','approve','payable','pay'];const stops={VERIFIED:1,SUBMITTED:2,APPROVED:3,PAYABLE:4,PAID:5};for(let i=0;i<stops[st];i++){const a=chain[i];ok(act(e,a,[K1],who,a==='pay'?{payDate:'2026-12-31',reference:'UTR1'}:{}));}};
+T('workflow: normal path estimate to paid, each step recorded',()=>{const e=mkCalc();toStatus(e,'PAID');
+ const l=ok(e.X.incWfList(P,'INC001','2026-12'));const r=l.rows.find(x=>x.empId==='SMABD1');assert.strictEqual(r.status,'PAID');assert.strictEqual(r.approved,800);assert.strictEqual(r.paid,800);assert.strictEqual(r.payRef,'UTR1');
+ assert.strictEqual(e.sheets['Incentive_Workflow'].d.length,1+5);});
+T('workflow: steps cannot be skipped or repeated',()=>{const e=mkCalc();assert.strictEqual(act(e,'approve',[K1]).results[0].ok,false);assert.match(act(e,'pay',[K1],'Ops',{payDate:'2026-12-31',reference:'X'}).results[0].error,/Cannot pay/);
+ toStatus(e,'PAID');assert.match(act(e,'pay',[K1],'Ops',{payDate:'2026-12-31',reference:'X2'}).results[0].error,/Cannot pay a result that is PAID/);});
+T('workflow: reason needed for reject/hold/reverse; payment needs date and reference',()=>{const e=mkCalc();act(e,'verify',[K1]);act(e,'submit',[K1]);
+ assert.match(act(e,'hold',[K1]).results[0].error,/reason/);assert.match(act(e,'reject',[K1]).results[0].error,/reason/);ok(act(e,'hold',[K1],'Ops',{reason:'dispute'}));
+ assert.strictEqual(ok(e.X.incWfList(P,'','')).rows[0].status,'HELD');ok(act(e,'release',[K1]));ok(act(e,'approve',[K1]));ok(act(e,'payable',[K1]));
+ assert.match(act(e,'pay',[K1],'Ops',{reference:'R'}).results[0].error,/date/);assert.match(act(e,'pay',[K1],'Ops',{payDate:'2026-12-31'}).results[0].error,/reference/);});
+T('workflow: a recalculation never changes an approved result',()=>{const e=mkCalc();toStatus(e,'APPROVED');e.line('O9','2026-12-09','Pending','SMABD1','R9','KCTM01B006',10,90000);
+ const c=ok(e.X.incCalculate(P,A,'INC001','2026-12'));assert.ok(c.skippedLocked.join().includes('SMABD1'));assert.strictEqual(ok(e.X.incWfList(P,'INC001','2026-12')).rows.find(x=>x.empId==='SMABD1').approved,800);});
+T('workflow: maker-checker stops the submitter approving',()=>{const e=mkCalc();e.props['INCENTIVE_MAKER_CHECKER']='Y';act(e,'verify',[K1],'Sam');act(e,'submit',[K1],'Sam');
+ assert.match(act(e,'approve',[K1],'sam').results[0].error,/Maker-checker/);ok(act(e,'approve',[K1],'Priya'));});
+T('workflow: bulk approve reports each result separately',()=>{const e=mkEnv();e.line('O1','2026-12-03','Pending','SMABD1','R1','KCTM01B006',10,12000);e.line('O2','2026-12-03','Pending','SMABD2','R2','KCTM01B006',10,6000);
+ ok(e.X.incSave(P,A,sch()));ok(e.X.incSetStatus(P,A,'INC001','Active'));ok(e.X.incCalculate(P,A,'INC001','2026-12'));const k2='INC001|SMABD2|2026-12';
+ ok(act(e,'verify',[K1,k2]));ok(act(e,'submit',[K1]));const r=ok(act(e,'approve',[K1,k2,'NOPE']));assert.strictEqual(r.done,1);assert.strictEqual(r.failed,2);
+ assert.strictEqual(r.results.find(x=>x.key===K1).ok,true);assert.strictEqual(r.results.find(x=>x.key===k2).ok,false);});
+T('payout: the same reference cannot be recorded twice for one employee',()=>{const e=mkEnv();e.line('O1','2026-12-03','Pending','SMABD1','R1','KCTM01B006',10,12000);
+ const d2=JSON.parse(JSON.stringify(def));ok(e.X.incSave(P,A,sch()));ok(e.X.incSave(P,A,sch({name:'Second',definition:{metrics:{s:{type:'SALES_VALUE'}},benefits:[{type:'FIXED_IF_MET',metric:'s',threshold:1,amount:50}]}})));
+ ok(e.X.incSetStatus(P,A,'INC001','Active'));ok(e.X.incSetStatus(P,A,'INC002','Active'));ok(e.X.incCalculate(P,A,'INC001','2026-12'));ok(e.X.incCalculate(P,A,'INC002','2026-12'));
+ const kb='INC002|SMABD1|2026-12';['verify','submit','approve','payable'].forEach(a=>ok(act(e,a,[K1,kb])));
+ ok(act(e,'pay',[K1],'Ops',{payDate:'2026-12-31',reference:'UTR9'}));assert.match(act(e,'pay',[kb],'Ops',{payDate:'2026-12-31',reference:'utr9'}).results[0].error,/already recorded/);});
+T('adjustment: recorded separately, approved amount untouched, reason needed, cannot go below zero',()=>{const e=mkCalc();bad(e.X.incAdjust(P,A,K1,-100,'late return'),/only for approved/);toStatus(e,'APPROVED');
+ bad(e.X.incAdjust(P,A,K1,-100,''),/reason/);bad(e.X.incAdjust(P,A,K1,0,'x'),/amount/);bad(e.X.incAdjust(P,A,K1,-900,'too much'),/below zero/);
+ const a=ok(e.X.incAdjust(P,A,K1,-200,'late return'));assert.strictEqual(a.net,600);const r=ok(e.X.incWfList(P,'INC001','2026-12')).rows[0];assert.strictEqual(r.approved,800);assert.strictEqual(r.adjustments,-200);assert.strictEqual(r.net,600);
+ ok(act(e,'payable',[K1]));ok(act(e,'pay',[K1],'Ops',{payDate:'2026-12-31',reference:'UTR2'}));assert.strictEqual(ok(e.X.incWfList(P,'INC001','2026-12')).rows[0].paid,600);
+ const post=ok(e.X.incAdjust(P,A,K1,-50,'post payment'));assert.strictEqual(e.sheets['Incentive_Adjustments'].d[2][6],'POST_PAYMENT');});
+T('period close: locks calculation, reopen needs a reason, history kept',()=>{const e=mkCalc();ok(e.X.incPeriod(P,A,'INC001','2026-12','close',''));bad(e.X.incPeriod(P,A,'INC001','2026-12','close',''),/already closed/);
+ bad(e.X.incCalculate(P,A,'INC001','2026-12'),/closed/);bad(e.X.incPeriod(P,A,'INC001','2026-12','reopen',''),/reason/);
+ e.props['INCENTIVE_MAKER_CHECKER']='Y';bad(e.X.incPeriod(P,A,'INC001','2026-12','reopen','fix'),/different person/);ok(e.X.incPeriod(P,'Boss','INC001','2026-12','reopen','late credit note'));ok(e.X.incCalculate(P,A,'INC001','2026-12'));
+ assert.strictEqual(e.sheets['Incentive_Periods'].d.length,2);bad(e.X.incPeriod(P,A,'INC001','2026-99','close',''),/Invalid period/);});
+T('period close survives Sheets turning the period into a date',()=>{const e=mkCalc();ok(e.X.incPeriod(P,A,'INC001','2026-12','close',''));
+ e.sheets['Incentive_Results'].d.forEach((r,i)=>{if(i>0)r[5]=new Date(Date.UTC(2026,10,30,18,30));});assert.strictEqual(ok(e.X.incWfList(P,'INC001','2026-12')).rows.length,2);bad(e.X.incCalculate(P,A,'INC001','2026-12'),/closed/);});
+T('statement: lines, totals, qualifying orders and history for one employee',()=>{const e=mkCalc();toStatus(e,'PAID');ok(e.X.incAdjust(P,A,K1,-100,'return'));
+ const s=ok(e.X.incStatement(P,'SMABD1','2026-12'));assert.strictEqual(s.lines.length,1);assert.strictEqual(s.totals.approved,800);assert.strictEqual(s.totals.adjustments,-100);assert.strictEqual(s.totals.paid,800);
+ assert.strictEqual(s.transactions.length,1);assert.strictEqual(s.transactions[0].orderId,'O1');assert.ok(s.history.length>=5);assert.strictEqual(s.name,'Vikas');bad(e.X.incStatement(P,'',''),/Choose/);});
+T('liability: by status, incentive and employee; wrong PIN refused',()=>{const e=mkCalc();toStatus(e,'APPROVED');const l=ok(e.X.incLiability(P,'2026-12'));assert.strictEqual(l.byStatus.APPROVED.amount,800);assert.strictEqual(l.total,800);assert.strictEqual(l.byIncentive.INC001.amount,800);
+ bad(e.X.incLiability('bad','2026-12'),/PIN/);bad(e.X.incWfAct('bad',A,'verify',[K1]),/PIN/);bad(e.X.incWfAct(P,'','verify',[K1]),/name/);});
+
+// ───────── team (ASM) incentives from the Org tabs ─────────
+const mkOrg=()=>{const e=mkEnv();ok(e.X.setupOrgSheets());
+ ok(e.X.orgAddEntity(P,A,{entityId:'ASM1',name:'Ravi ASM',levelCode:'ASM',from:'2026-01-01'}));ok(e.X.orgAddEntity(P,A,{entityId:'ASM2',name:'Neha ASM',levelCode:'ASM',from:'2026-01-01'}));
+ ok(e.X.orgAddEntity(P,A,{entityId:'S1',name:'Vikas',levelCode:'SM',parentId:'ASM1',linkType:'SALESMAN',linkId:'SMABD1',from:'2026-01-01'}));
+ ok(e.X.orgAddEntity(P,A,{entityId:'S2',name:'Ajay',levelCode:'SM',parentId:'ASM1',linkType:'SALESMAN',linkId:'SMABD2',from:'2026-01-01'}));
+ e.line('O1','2026-12-03','Pending','SMABD1','R1','KCTM01B006',10,12000);e.line('O2','2026-12-04','Pending','SMABD2','R2','KCTM01B006',10,6000);return e;};
+const teamSch=(o={})=>sch(Object.assign({name:'ASM team sales',scope:{team:{level:'ASM',mapping:'PERIOD_START'}},definition:{metrics:{s:{type:'SALES_VALUE'}},benefits:[{type:'SLAB_FIXED',metric:'s',slabs:[{from:10000,value:1500},{from:50000,value:9000}]}]}},o));
+T('team: ASM gets combined sales of mapped salesmen; salesmen get nothing from a team scheme',()=>{const e=mkOrg();ok(e.X.incSave(P,A,teamSch()));ok(e.X.incSetStatus(P,A,'INC001','Active'));
+ const c=ok(e.X.incCalculate(P,A,'INC001','2026-12'));assert.strictEqual(c.employees,2);const r=ok(e.X.incResults(P,'INC001','2026-12')).results;
+ assert.strictEqual(r.find(x=>x.empId==='ASM1').amount,1500);assert.strictEqual(r.find(x=>x.empId==='ASM1').metrics.s,18000);assert.strictEqual(r.find(x=>x.empId==='ASM2').amount,0);assert.ok(!r.find(x=>x.empId==='SMABD1'));
+ const d=ok(e.X.incMyDashboard('SMABD1','9999','2026-12'));assert.strictEqual(d.incentives.length,0);});
+T('team: simulate works for a manager, and an unknown level is refused at save',()=>{const e=mkOrg();const s=ok(e.X.incSimulate(P,teamSch(),'ASM1','2026-12'));assert.strictEqual(s.results[0].amount,1500);assert.strictEqual(s.results[0].name,'Ravi ASM');
+ bad(e.X.incSave(P,A,teamSch({scope:{team:{level:''}}})),/management level/);bad(e.X.incSave(P,A,teamSch({scope:{team:{level:'ASM',mapping:'WEIRD'}}})),/mapping/);});
+T('team: a salesman moved to another ASM mid-period; the chosen mapping decides who gets the sales',()=>{const e=mkOrg();
+ ok(e.X.orgMoveEntity(P,A,'S2',{parentId:'ASM2'},'2026-12-05'));e.line('O3','2026-12-10','Pending','SMABD2','R3','KCTM01B006',10,20000);
+ const base=(m)=>{const s=ok(e.X.incSimulate(P,teamSch({scope:{team:{level:'ASM',mapping:m}}}),'','2026-12')).results;const g=id=>s.find(x=>x.empId===id).metrics.s;return {a1:g('ASM1'),a2:g('ASM2')};};
+ const frozen=base('PERIOD_START'),byDate=base('TRANSACTION_DATE');
+ assert.deepStrictEqual(frozen,{a1:38000,a2:0},'frozen: S2 was under ASM1 when the period began');
+ assert.deepStrictEqual(byDate,{a1:18000,a2:20000},'by date: O3 (10 Dec) belongs to ASM2, O1/O2 (3-4 Dec) to ASM1');
+ assert.strictEqual(frozen.a1+frozen.a2,byDate.a1+byDate.a2,'nothing counted twice or lost');});
+T('team: target can be the sum of the team members targets',()=>{const e=mkOrg();const d={metrics:{t:{type:'TARGET_PCT',of:'SALES_VALUE'}},benefits:[{type:'SLAB_FIXED',metric:'t',slabs:[{from:1,value:100}]}]};
+ const s=ok(e.X.incSimulate(P,teamSch({targetSource:'TEAM_SUM',definition:d}),'ASM1','2026-12'));assert.strictEqual(s.results[0].metrics.t,1.2);});
 console.log('\n'+n+' incentive glue tests passed');

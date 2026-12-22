@@ -218,6 +218,7 @@ function incLocked_(fn){ var lock = LockService.getScriptLock(); if (!lock.tryLo
 function incD_(v){ return v instanceof Date ? Utilities.formatDate(v,'Asia/Kolkata','yyyy-MM-dd') : String(v||'').slice(0,10); }
 // Sheets turns text like 2026-12 into a date. Read it back as the original period text (type decides month vs day).
 function incPer_(v,type){ return v instanceof Date ? Utilities.formatDate(v,'Asia/Kolkata', String(type)==='DAILY'?'yyyy-MM-dd':'yyyy-MM') : String(v); }
+function incPerMatch_(v, key){ return String(v) === key || incPer_(v,'MONTHLY') === key || incPer_(v,'DAILY') === key; }
 function incToday_(){ return Utilities.formatDate(new Date(),'Asia/Kolkata','yyyy-MM-dd'); }
 function incAudit_(ss, code, action, actor, before, after){ ss.getSheetByName('Incentive_Audit').appendRow([new Date(), code, action, actor, before ? String(before).slice(0,1500) : '', after ? String(after).slice(0,1500) : '']); }
 function incRows_(ss, name){ var sh = ss.getSheetByName(name); return sh && sh.getLastRow() > 1 ? sh.getRange(2,1,sh.getLastRow()-1,INC_TABS[name].length).getValues() : []; }
@@ -279,6 +280,7 @@ function incFirstOrderValue_(orders){
 }
 function incEmployees_(scheme){
   var sms = (getSalesmen().salesmen || []).filter(function(s){ return s.active !== false; }), sc = scheme.scope || {};
+  if (sc.team) return []; // team incentives go to managers; see incTeamEmployees_
   return sms.filter(function(s){
     if (sc.employees && sc.employees !== 'ALL' && sc.employees.indexOf(s.id) < 0) return false;
     if ((sc.exclude || []).indexOf(s.id) >= 0) return false;
@@ -286,10 +288,44 @@ function incEmployees_(scheme){
     if ((sc.distributors || []).length && sc.distributors.indexOf(s.distributor) < 0) return false;
     return true; });
 }
+
+// ── Team (ASM etc.) incentives. Who counts as a team member comes from the Org tabs (data, not code). ──
+// scope.team = { level:'ASM', mapping:'PERIOD_START'|'TRANSACTION_DATE', employees:'ALL'|[entityIds], memberLevel:'SM' }
+// PERIOD_START: the team is whoever reported to the manager when the period began (frozen).
+// TRANSACTION_DATE: each order goes to whoever the salesman reported to ON THE ORDER DATE.
+// Every order has exactly one salesman and every salesman one manager per day, so no order is counted for two managers.
+function incTeamEmployees_(ss, scheme, key, shared){
+  var tm = (scheme.scope || {}).team; if (!tm) return [];
+  if (typeof orgLoad_ !== 'function' || typeof OrgCore === 'undefined' || !ss.getSheetByName('Org_Entities')) return [];
+  var range = IncentiveCore.periodRange(scheme.periodType, key); if (!range) return [];
+  var org = orgLoad_(ss), level = String(tm.level || '').toUpperCase(), memberLevel = String(tm.memberLevel || 'SM').toUpperCase();
+  var sel = (tm.employees && tm.employees !== 'ALL') ? tm.employees : null, mapping = tm.mapping === 'TRANSACTION_DATE' ? 'TRANSACTION_DATE' : 'PERIOD_START';
+  var heads = {};
+  org.rows.forEach(function(r){ if (r.levelCode === level && r.active !== false && r.from <= range.to && (!r.to || r.to >= range.from)) { var h = heads[r.entityId]; if (!h || r.from < h.from) heads[r.entityId] = r; } });
+  var targets = {}; (getSalesmen().salesmen || []).forEach(function(s){ targets[s.id] = Number(s.target) || 0; });
+  var smOfEntity = function(eid, date){ var r = OrgCore.rowAt(org.rows, eid, date); return r && r.linkType === 'SALESMAN' ? r.linkId : ''; };
+  var cache = {}, headAt = function(empId, date){
+    var ck = empId + '|' + date; if (cache[ck] !== undefined) return cache[ck];
+    var ent = ''; org.rows.forEach(function(r){ if (r.linkType === 'SALESMAN' && r.linkId === empId && OrgCore.activeAt(r, date)) ent = r.entityId; });
+    return cache[ck] = ent ? (OrgCore.ancestorAtLevel(org.rows, ent, level, date) || '') : '';
+  };
+  var out = [];
+  Object.keys(heads).sort().forEach(function(hid){
+    if (sel && sel.indexOf(hid) < 0) return;
+    var asOf = heads[hid].from > range.from ? heads[hid].from : range.from;
+    var members = OrgCore.subtreeAt(org.rows, hid, asOf, memberLevel).map(function(eid){ return smOfEntity(eid, asOf); }).filter(Boolean);
+    var memberSet = {}; members.forEach(function(m){ memberSet[m] = 1; });
+    var orders = mapping === 'PERIOD_START' ? shared.orders.filter(function(o){ return memberSet[o.empId]; })
+                                            : shared.orders.filter(function(o){ return o.date && headAt(o.empId, o.date) === hid; });
+    var target = 0; members.forEach(function(m){ target += targets[m] || 0; });
+    out.push({ id:hid, name:heads[hid].name, territory:'', distributor:'', target:target, team:true, members:members, _orders:orders });
+  });
+  return out;
+}
 function incTarget_(ss, scheme, emp, periodKey){
   var t = incRows_(ss,'Incentive_Targets').filter(function(r){ return r[0] === scheme.code && r[1] === emp.id && String(r[2]) === periodKey; })[0];
   if (t) return Number(t[3]) || 0;
-  if (scheme.targetSource === 'SALESMAN_MASTER') return Number(emp.target) || 0;
+  if (scheme.targetSource === 'SALESMAN_MASTER' || scheme.targetSource === 'TEAM_SUM') return Number(emp.target) || 0;
   return 0;
 }
 function incDefErrors_(scheme){
@@ -297,11 +333,12 @@ function incDefErrors_(scheme){
   if (!IncentiveCore.periodRange(scheme.periodType, IncentiveCore.periodKeyFor(scheme.periodType, scheme.start || incToday_()) || 'x') && scheme.periodType !== 'CUSTOM') errs.push('Period type "' + scheme.periodType + '" is not valid');
   if (['BOOKED','ACCEPTED','DISPATCHED'].indexOf(scheme.basis) < 0) errs.push('Measurement basis "' + scheme.basis + '" is not supported yet (use BOOKED, ACCEPTED or DISPATCHED)');
   if (scheme.start && scheme.end && scheme.start > scheme.end) errs.push('End date is before the start date');
+  var tm = scheme.scope && scheme.scope.team; if (tm) { if (!String(tm.level || '').trim()) errs.push('Choose which management level receives this team incentive'); if (tm.mapping && ['PERIOD_START','TRANSACTION_DATE'].indexOf(tm.mapping) < 0) errs.push('Team mapping must be PERIOD_START or TRANSACTION_DATE'); }
   return errs;
 }
 function incCalcOne_(ss, scheme, emp, periodKey, shared){
   var range = IncentiveCore.periodRange(scheme.periodType, periodKey); if (!range) throw new Error('Invalid period ' + periodKey);
-  var orders = shared.orders.filter(function(o){ return o.empId === emp.id; });
+  var orders = emp._orders || shared.orders.filter(function(o){ return o.empId === emp.id; });
   var facts = IncentiveCore.buildFacts(orders, scheme.basis, range, shared.products, shared.units, shared.dispatch, { acceptedDates:shared.acceptedDates, acceptedQty:shared.acceptedQty, paidOrders:shared.paidOrders, paymentRule:(scheme.definition && scheme.definition.paymentRule) || 'ANY' });
   var res = IncentiveCore.run(scheme.definition, facts, { empId:emp.id, range:range, target:incTarget_(ss, scheme, emp, periodKey), newRetailers:shared.newRet, firstOrderValue:shared.firstOrder });
   return { res:res, facts:facts, range:range };
@@ -366,8 +403,8 @@ function incSimulate(pin, s, empId, periodKey){
   var ss = SpreadsheetApp.openById(SHEET_ID);
   var cand = { code:'SIM', name:'Simulation', start:s.start||'', end:s.end||'', periodType:s.periodType||'MONTHLY', basis:s.basis||'DISPATCHED', scope:s.scope||{employees:'ALL'}, definition:s.definition||{}, targetSource:s.targetSource||'NONE' };
   var errs = incDefErrors_(cand); if (errs.length) return { ok:false, error:errs.join('; '), errors:errs };
-  var emps = incEmployees_(cand).filter(function(e){ return !empId || e.id === empId; }), shared = incShared_(ss), out = [], total = 0;
-  var key = periodKey || IncentiveCore.periodKeyFor(cand.periodType, incToday_());
+  var shared = incShared_(ss), out = [], total = 0, key = periodKey || IncentiveCore.periodKeyFor(cand.periodType, incToday_());
+  var emps = ((cand.scope && cand.scope.team) ? incTeamEmployees_(ss, cand, key, shared) : incEmployees_(cand)).filter(function(e){ return !empId || e.id === empId; });
   emps.forEach(function(e){ var c = incCalcOne_(ss, cand, e, key, shared); total += c.res.amount; out.push({ empId:e.id, name:e.name, amount:c.res.amount, metrics:c.res.metrics, explanation:c.res.explanation, next:c.res.next, capped:c.res.capped, transactions:c.facts.length }); });
   return { ok:true, period:key, range:IncentiveCore.periodRange(cand.periodType, key), results:out, total:IncentiveCore.r2(total), simulation:true };
 }
@@ -382,7 +419,8 @@ function incCalculate(pin, actor, code, periodKey){
     var key = periodKey || IncentiveCore.periodKeyFor(cur.periodType, incToday_()), range = IncentiveCore.periodRange(cur.periodType, key);
     if (!range) return { ok:false, error:'Invalid period ' + key };
     if ((cur.start && range.to < cur.start) || (cur.end && range.from > cur.end)) return { ok:false, error:'This period is outside the incentive validity dates' };
-    var shared = incShared_(ss), emps = incEmployees_(cur), resSh = ss.getSheetByName('Incentive_Results'), txSh = ss.getSheetByName('Incentive_Txn');
+    if (typeof incPeriodClosed_ === 'function' && ss.getSheetByName('Incentive_Periods') && incPeriodClosed_(ss, code, key)) return { ok:false, error:'Period ' + key + ' is closed. Reopen it (with a reason) before recalculating.' };
+    var shared = incShared_(ss), emps = (cur.scope && cur.scope.team) ? incTeamEmployees_(ss, cur, key, shared) : incEmployees_(cur), resSh = ss.getSheetByName('Incentive_Results'), txSh = ss.getSheetByName('Incentive_Txn');
     var existing = incRows_(ss,'Incentive_Results'), now = new Date(), kept = [], skipped = [], written = 0, total = 0;
     var lockedEmp = {}; existing.forEach(function(r){ if (r[1] === code && incPer_(r[5],r[4]) === key && r[10] !== 'ESTIMATED') lockedEmp[r[3]] = r[10]; });
     var txnRows = [], resRows = {};
@@ -399,7 +437,7 @@ function incCalculate(pin, actor, code, periodKey){
     incReplaceBody_(resSh, INC_TABS['Incentive_Results'].length, allRes);
     // register: drop old rows for this code+period for recalculated employees, add the new ones (unique key)
     var recalced = {}; Object.keys(resRows).forEach(function(k){ recalced[resRows[k][3]] = 1; });
-    var oldTx = incRows_(ss,'Incentive_Txn').filter(function(r){ return !(r[1] === code && String(r[2]) === key && recalced[r[3]]); });
+    var oldTx = incRows_(ss,'Incentive_Txn').filter(function(r){ return !(r[1] === code && incPerMatch_(r[2], key) && recalced[r[3]]); });
     var seen = {}; oldTx.forEach(function(r){ seen[r[0]] = 1; });
     var newTx = txnRows.filter(function(r){ if (seen[r[0]]) return false; seen[r[0]] = 1; return true; });
     incReplaceBody_(txSh, INC_TABS['Incentive_Txn'].length, oldTx.concat(newTx));
@@ -411,6 +449,7 @@ function incReplaceBody_(sh, ncols, rows){
   var last = sh.getLastRow();
   if (last > 1) sh.getRange(2,1,last-1,ncols).clearContent();
   if (ncols >= 6 && sh.getName() === 'Incentive_Results') sh.getRange(1,6,Math.max(sh.getMaxRows(),rows.length+1),1).setNumberFormat('@'); // keep Period as text
+  if (sh.getName() === 'Incentive_Txn') sh.getRange(1,3,Math.max(sh.getMaxRows(),rows.length+1),1).setNumberFormat('@');
   if (rows.length) sh.getRange(2,1,rows.length,ncols).setValues(rows);
 }
 function incResults(pin, code, periodKey){

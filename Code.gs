@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION='2026.12.22-dev5';   // bump on every deployment; pages compare against this
+var APP_VERSION='2026.12.22-dev6';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -102,6 +102,12 @@ function doPost(e) {
     else if (b.action === 'incCalculate')      r = incCalculate(b.pin, b.actor, b.code, b.period);
     else if (b.action === 'incResults')        r = incResults(b.pin, b.code, b.period);
     else if (b.action === 'incMyDashboard')    r = incMyDashboard(b.smId, b.pin, b.period);
+    else if (b.action === 'incWfList')         r = incWfList(b.pin, b.code, b.period);
+    else if (b.action === 'incWfAct')          r = incWfAct(b.pin, b.actor, b.act, b.keys, b.details);
+    else if (b.action === 'incAdjust')         r = incAdjust(b.pin, b.actor, b.key, b.amount, b.reason);
+    else if (b.action === 'incPeriod')         r = incPeriod(b.pin, b.actor, b.code, b.period, b.mode, b.reason);
+    else if (b.action === 'incStatement')      r = incStatement(b.pin, b.empId, b.period);
+    else if (b.action === 'incLiability')      r = incLiability(b.pin, b.period, b.code);
     else if (b.action === 'orgGet')            r = orgGet(b.pin);
     else if (b.action === 'orgSaveLevel')      r = orgSaveLevel(b.pin, b.actor, b.level);
     else if (b.action === 'orgAddEntity')      r = orgAddEntity(b.pin, b.actor, b.entity);
