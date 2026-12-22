@@ -259,4 +259,31 @@ T('audit trail records phase-2 changes; nothing in the sales sheet is modified',
  ok(e.X.hrSaveHoliday(Object.assign({},AD,{date:'2026-03-10',name:'Fest'})));ok(e.X.hrLeaveSave(Object.assign({},AD,{empId:'E003',code:'CL',from:'2026-03-11',to:'2026-03-11',reason:'x',approveNow:true})));
  const acts=H.sheets['HR_Audit'].d.map(r=>r[1]);['HOLIDAY','LEAVE_NEW'].forEach(a=>assert.ok(acts.includes(a),a));
  assert.strictEqual(JSON.stringify(e.sales.sheets['Visit_Log'].d),before);assert.strictEqual(JSON.stringify(e.sales.sheets['Master_Salesmen'].d),sm);});
+T('self-service: salesman and manager use own ID+PIN, act only on own record, cannot approve or edit',()=>{
+ const e=setup();ok(e.X.hrAssignPolicy(Object.assign({},AD,{kind:'LEAVE',policyId:'LV_FIELD',empIds:['SMABD1','SMABD2']})));withManager(e);
+ const S1={empId:'SMABD1',pin:'9'};
+ bad(e.X.selfLogin({empId:'SMABD1',pin:'1'}),/Incorrect ID or PIN/);bad(e.X.selfLogin({empId:'NOBODY',pin:'9'}),/Incorrect ID or PIN/);bad(e.X.selfLogin({empId:'',pin:''}),/Enter/);
+ assert.strictEqual(ok(e.X.selfLogin(S1)).name,'Vikas');assert.strictEqual(ok(e.X.selfLogin({empId:'e003',pin:'4321'})).empId,'E003','manager logs in with the structure PIN');
+ bad(e.X.selfLogin({empId:'E003',pin:'0000'}),/Incorrect/);
+ const m=ok(e.X.selfAttMonth(Object.assign({},S1,{month:'2026-03'})));assert.strictEqual(m.empId,'SMABD1');assert.strictEqual(m.policy.halfDay,false);assert.ok(m.balances.rows.length>=1);
+ // a forged "other employee" or "approve now" in the request is ignored: it is always his own record, always waiting for approval
+ const r=ok(e.X.selfLeaveSave(Object.assign({},S1,{empId:'SMABD1',code:'LEAVE',from:'2026-03-10',to:'2026-03-10',reason:'family',approveNow:true,userId:'X'})));assert.strictEqual(r.status,'PENDING_MGR');
+ bad(e.X.selfLeaveSave(Object.assign({},S1,{code:'LEAVE',from:'2026-03-11',to:'2026-03-12',reason:'x'})),/over/);
+ bad(e.X.selfLeaveSave(Object.assign({},S1,{code:'LEAVE',from:'2026-03-11',to:'2026-03-11'})),/reason/);
+ // the employee cannot decide, set up or see the whole company, and cannot cancel somebody else's request
+ bad(e.X.hrLeaveDecide(Object.assign({},S1,{id:r.reqId,decision:'approve'})),/Incorrect/);
+ const other=ok(e.X.hrLeaveSave(Object.assign({},AD,{empId:'SMABD2',code:'LEAVE',from:'2026-03-10',to:'2026-03-10',reason:'x'})));
+ bad(e.X.selfCancel(Object.assign({},S1,{id:other.reqId})),/not one of your/);
+ // correction on an absent day, then cancel own pending request
+ const c=ok(e.X.selfCorrSave(Object.assign({},S1,{type:'PRESENT',date:'2026-03-13',reason:'phone was off'})));assert.strictEqual(c.ids.length,1);
+ ok(e.X.selfCancel(Object.assign({},S1,{kind:'CORR',id:c.ids[0]})));ok(e.X.selfCancel(Object.assign({},S1,{id:r.reqId})));
+ assert.strictEqual(ok(e.X.selfAttMonth(Object.assign({},S1,{month:'2026-03'}))).leaves.filter(l=>l.reqId===r.reqId)[0].status,'CANCELLED');
+ // after a self call the next ordinary call is checked normally (no leftover permission)
+ bad(e.X.hrAttConfig({pin:'wrong'}),/Incorrect/);bad(e.X.hrLeaveSave({empId:'SMABD1',code:'LEAVE',from:'2026-03-17',to:'2026-03-17',reason:'x'}),/Incorrect/);
+ // manager applies for own leave: goes to HR because E003 has no manager above in this test; and he can decide his team's request through the manager route
+ const ml=ok(e.X.selfLeaveSave({empId:'E003',pin:'4321',code:'CL',from:'2026-03-18',to:'2026-03-18',reason:'personal'}));assert.ok(['PENDING_HR','PENDING_MGR'].includes(ml.status));
+ ok(e.X.mgrAttDecide('E003','4321','LEAVE',other.reqId,'approve','ok'));
+ // someone with no HR record cannot use it
+ {const d=e.books[e.props.HR_SHEET_ID].sheets['HR_Employees'].d;const i=d.findIndex(r=>r[0]==='SMABD2');d.splice(i,1);}
+ bad(e.X.selfLogin({empId:'SMABD2',pin:'9'}),/not in the HR employee list/);});
 console.log('\n'+n+' tests passed');

@@ -220,7 +220,14 @@ function hrAttEnsure_(ss, inLock){
   var r = lockedRun_(function(){ hrAttInit_(ss); return { ok:true }; });
   return !!(r && r.ok);
 }
+var HR_SELF_ = null;   // set only by the server's own self-service routes after the employee's ID and PIN are checked; never read from the request
+var HR_SELF_PERMS = ['leave.apply', 'att.view'];
 function hrAttGate_(b, perm, adminOnly, inLock){
+  if (HR_SELF_) {   // an employee acting on his own record: may apply and view, never approve or edit setup
+    if (adminOnly || (perm && HR_SELF_PERMS.indexOf(perm) < 0)) return { fail:{ ok:false, error:'Your role does not allow this (' + (perm || 'admin') + ')' } };
+    if (!hrAttEnsure_(HR_SELF_.ss, inLock)) return { fail:{ ok:false, retry:true, error:'Busy - please try again' } };
+    return { ss:HR_SELF_.ss, a:HR_SELF_.a };
+  }
   var g = hrGate_(b, perm, adminOnly); if (g.fail) return g;
   if (!hrAttEnsure_(g.ss, inLock)) return { fail:{ ok:false, retry:true, error:'Busy - please try again' } };
   return g;
@@ -320,7 +327,7 @@ function hrAttMonth(b){
   var mr = AttCore.monthRange(ym), sh = hrAttShared_(ss, mr.from, mr.to), emp = sh.emps.map[id]; if (!emp) return { ok:false, error:'No such employee' };
   var visits = hrAttVisits_([id], mr.from, mr.to), ctx = hrAttCtx_(ss, sh, emp, mr.from, mr.to, visits), days = AttCore.month(ctx, mr.from, mr.to);
   var year = Number(ym.slice(0,4)), mon = Number(ym.slice(5,7));
-  return { ok:true, empId:id, name:emp.name, month:ym, policy:{ policyId:ctx._pol.policyId, name:ctx._pol.name, source:ctx._pol.source, weeklyOff:ctx._pol.weeklyOff }, days:days.map(function(d){ return { date:d.date, code:d.code, label:d.label, first:d.first, late:d.late }; }),
+  return { ok:true, empId:id, name:emp.name, month:ym, policy:{ policyId:ctx._pol.policyId, name:ctx._pol.name, source:ctx._pol.source, weeklyOff:ctx._pol.weeklyOff, halfDay:!!ctx._pol.halfDay }, days:days.map(function(d){ return { date:d.date, code:d.code, label:d.label, first:d.first, late:d.late }; }),
     summary:AttCore.summarize(days, ctx._pol.lateMarksPerHalf, sh.today), balances:hrAttBalances_(ss, sh, emp, year, mon, ctx.rules),
     leaves:sh.req.filter(function(r){ return r.empId === id; }), corrections:sh.corr.filter(function(c){ return c.empId === id; }) };
 }
@@ -562,5 +569,36 @@ function mgrAttDecide(entityId, pin, kind, id, decision, note){
     var ss = hrSS_(); if (!ss) return hrNoSheet_(); hrAttEnsure_(ss, true);
     var rp = hrMgrReports_(ss, String(entityId).trim()), set = {}; rp.ids.forEach(function(i){ set[i] = 1; });
     return hrWfDecide_(ss, String(kind).toUpperCase() === 'CORR' ? 'CORR' : 'LEAVE', String(id || ''), 'MGR', v.ent.name + ' (' + v.ent.entityId + ')', String(decision || ''), String(note || '').trim(), function(e){ return !!set[e]; }, String(entityId).trim());
+  });
+}
+
+
+// ── employee self-service (salesman or manager: own ID + PIN; acts only on his own record) ──
+function hrSelfAuth_(empId, pin){
+  var id = String(empId || '').trim().toUpperCase(), pn = String(pin || '').trim(), bad = { ok:false, error:'Incorrect ID or PIN' };
+  if (!id || !pn) return { ok:false, error:'Enter your ID and PIN' };
+  var good = false, r = (typeof verifyPin === 'function') ? verifyPin(id, pn, 'sm') : { ok:false, error:'Salesman ID not found' };
+  if (r && r.ok) good = true;
+  else if (r && /not found/i.test(String(r.error || ''))) good = !!mgrVerify_(SpreadsheetApp.openById(SHEET_ID), id, pn);
+  if (!good) return bad;
+  var ss = hrSS_(); if (!ss) return hrNoSheet_();
+  var emps = hrAttEmps_(ss), emp = emps.map[id]; if (!emp) return { ok:false, error:'You are not in the HR employee list yet - please ask HR' };
+  if (emp.status !== 'Active' && emp.status !== 'Notice') return { ok:false, error:'Your record is ' + emp.status + ' - please ask HR' };
+  return { ok:true, ss:ss, empId:id, name:emp.name, a:{ ok:true, isAdmin:false, perms:HR_SELF_PERMS.slice(), actor:emp.name + ' (' + id + ')', userId:'', empId:id } };
+}
+function hrSelfRun_(b, fn){
+  var s = hrSelfAuth_(b.empId, b.pin); if (!s.ok) return s;
+  HR_SELF_ = s;
+  try { return fn(s); } finally { HR_SELF_ = null; }
+}
+function selfLogin(b){ return hrSelfRun_(b, function(s){ return { ok:true, empId:s.empId, name:s.name }; }); }
+function selfAttMonth(b){ return hrSelfRun_(b, function(s){ var m = hrAttMonth({ empId:s.empId, month:b.month }); if (m.ok) m.name = s.name; return m; }); }
+function selfLeaveSave(b){ return hrSelfRun_(b, function(s){ return hrLeaveSave({ empId:s.empId, code:b.code, from:b.from, to:b.to, half:b.half, reason:b.reason }); }); }
+function selfCorrSave(b){ return hrSelfRun_(b, function(s){ return hrCorrSave({ empId:s.empId, type:b.type, dates:b.dates, date:b.date, reason:b.reason }); }); }
+function selfCancel(b){
+  return hrSelfRun_(b, function(s){
+    var kind = String(b.kind || 'LEAVE').toUpperCase() === 'CORR' ? 'CORR' : 'LEAVE', hit = hrFindRow_(s.ss, HR_WF[kind].tab, 0, String(b.id || ''));
+    if (!hit || String(hit.row[1]) !== s.empId) return { ok:false, error:'This is not one of your requests' };
+    return hrLeaveCancel({ kind:kind, id:b.id, note:b.note });
   });
 }

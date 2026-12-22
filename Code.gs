@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.24-dev10';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.24-dev11';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -135,6 +135,11 @@ function doPost(e) {
     else if (b.action === 'hrLeaveDecide')                  r = hrLeaveDecide(b);
     else if (b.action === 'hrLeaveCancel')                  r = hrLeaveCancel(b);
     else if (b.action === 'hrCorrSave')                     r = hrCorrSave(b);
+    else if (b.action === 'selfLogin')                      r = selfLogin(b);
+    else if (b.action === 'selfAttMonth')                   r = selfAttMonth(b);
+    else if (b.action === 'selfLeaveSave')                  r = selfLeaveSave(b);
+    else if (b.action === 'selfCorrSave')                   r = selfCorrSave(b);
+    else if (b.action === 'selfCancel')                     r = selfCancel(b);
     else if (b.action === 'mgrAttList')                     r = mgrAttList(b.entityId, b.pin, b.month);
     else if (b.action === 'mgrAttDecide')                   r = mgrAttDecide(b.entityId, b.pin, b.kind, b.id, b.decision, b.note);
     else if (b.action === 'incList')           r = incList(b.pin);
