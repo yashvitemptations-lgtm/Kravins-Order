@@ -17,7 +17,22 @@ var AttCore = (function(){
   function validDate(s){ if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s || ''))) return false; var d = pd(s); return fmt(d) === s; }
   function dow(s){ return pd(s).getUTCDay(); }
   function range(a, b){ var out = [], c = a, g = 0; while (c <= b && g++ < 800) { out.push(c); c = addDays(c, 1); } return out; }
-  function monthRange(ym){ var p = String(ym).split('-').map(Number), last = new Date(Date.UTC(p[0], p[1], 0)).getUTCDate(); return { from:ym + '-01', to:ym + '-' + (last < 10 ? '0' : '') + last }; }
+  // one salary/attendance period: calendar month when start is 1 (or unset), otherwise start-day of the month before up to the day before start-day of the named month
+  function pad2(n){ return (n < 10 ? '0' : '') + n; }
+  function monthRange(ym, start){
+    var p = String(ym).split('-').map(Number), st = Math.floor(Number(start)) || 1;
+    if (st > 1 && st <= 28) { var py = p[1] === 1 ? p[0] - 1 : p[0], pm = p[1] === 1 ? 12 : p[1] - 1; return { from:py + '-' + pad2(pm) + '-' + pad2(st), to:ym + '-' + pad2(st - 1) }; }
+    var last = new Date(Date.UTC(p[0], p[1], 0)).getUTCDate(); return { from:ym + '-01', to:ym + '-' + pad2(last) };
+  }
+  // which named month a date belongs to under a start day (21 Nov..20 Dec -> 2026-12)
+  function cycleMonth(date, start){
+    var st = Math.floor(Number(start)) || 1, y = Number(date.slice(0, 4)), m = Number(date.slice(5, 7)), d = Number(date.slice(8, 10));
+    if (st > 1 && st <= 28 && d >= st) { m += 1; if (m > 12) { m = 1; y += 1; } }
+    return y + '-' + pad2(m);
+  }
+  function addMonths(ym, n){ var y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7)) - 1 + n; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return y + '-' + pad2(m + 1); }
+  // a day of a month, kept inside the month (31 in February -> 28)
+  function dayOf(ym, day){ var p = ym.split('-').map(Number), last = new Date(Date.UTC(p[0], p[1], 0)).getUTCDate(); return ym + '-' + pad2(Math.min(Math.max(1, Math.floor(day) || 1), last)); }
   function ym(s){ return String(s).slice(0,7); }
 
   // weekly off text: "0" = Sunday; "0,6" = Sunday and Saturday; "6:2,4" = only the 2nd and 4th Saturday. Names (SUN, SAT) also work.
@@ -179,7 +194,7 @@ var AttCore = (function(){
     return end;
   }
 
-  return { STAGES:STAGES, PERM_ADD:PERM_ADD, validDate:validDate, addDays:addDays, dow:dow, range:range, monthRange:monthRange, ym:ym, parseWeeklyOff:parseWeeklyOff,
+  return { STAGES:STAGES, PERM_ADD:PERM_ADD, validDate:validDate, addDays:addDays, dow:dow, range:range, monthRange:monthRange, cycleMonth:cycleMonth, addMonths:addMonths, dayOf:dayOf, ym:ym, parseWeeklyOff:parseWeeklyOff,
     isWeeklyOff:isWeeklyOff, chargeableDates:chargeableDates, dayStatus:dayStatus, month:month, summarize:summarize, balance:balance, addUsageDays:addUsageDays,
     validateLeave:validateLeave, initialStatus:initialStatus, decide:decide, endDateFrom:endDateFrom, r2:r2 };
 })();
@@ -334,36 +349,61 @@ function hrAttConfig(b){
   var g = hrAttGate_(b, 'att.view'); if (g.fail) return g.fail; var ss = g.ss;
   var ap = hrRows_(ss, 'HR_AttPolicies').map(hrAttPolOut_), lp = hrRows_(ss, 'HR_LeavePolicies').map(hrLvPolOut_), types = hrAttTypes_(ss);
   var hol = hrRows_(ss, 'HR_Holidays').filter(function(r){ return r[0]; }).map(function(r){ return { date:orgD_(r[0]), name:String(r[1]), active:String(r[2]).toLowerCase() !== 'no' }; }).sort(function(a, c){ return a.date < c.date ? -1 : 1; });
-  return { ok:true, attVersion:HR_ATT_VERSION, attPolicies:ap, leavePolicies:lp, leaveTypes:Object.keys(types).map(function(k){ return types[k]; }).sort(function(a, c){ return a.sort - c.sort; }), holidays:hol,
+  return { ok:true, nowMonth:hrCycleNow_(hrCycleCfg_(ss), ''), attVersion:HR_ATT_VERSION, attPolicies:ap, leavePolicies:lp, leaveTypes:Object.keys(types).map(function(k){ return types[k]; }).sort(function(a, c){ return a.sort - c.sort; }), holidays:hol,
     settings:{ LEAVE_APPROVAL:hrSetting_(ss, 'LEAVE_APPROVAL', 'MANAGER_THEN_HR'), CORR_APPROVAL:hrSetting_(ss, 'CORR_APPROVAL', 'MANAGER_THEN_HR'), CORR_MAX_DAYS_BACK:hrSetting_(ss, 'CORR_MAX_DAYS_BACK', '31'),
       DEFAULT_ATT_POLICY:hrSetting_(ss, 'DEFAULT_ATT_POLICY', 'ATT_DEFAULT'), DEFAULT_LEAVE_POLICY:hrSetting_(ss, 'DEFAULT_LEAVE_POLICY', 'LV_SENIOR') }, filters:hrAttFilterLists_(ss) };
 }
+// ── pay cycle (shared by attendance, payroll and expenses) ──
+// company setting PAY_CYCLE_START (1 = calendar month, 21 = 21st..20th), PAY_SALARY_DAY, EXP_PAY_DAY; PAY_CYCLE_OVERRIDES = {"E001":{"start":1,"salaryDay":30,"expDay":15}} for individuals
+function hrCycleCfg_(ss){
+  var st = Math.floor(Number(hrSetting_(ss, 'PAY_CYCLE_START', '1'))), ov = {}; try { ov = JSON.parse(hrSetting_(ss, 'PAY_CYCLE_OVERRIDES', '{}') || '{}') || {}; } catch (e) {}
+  return { start:(st >= 1 && st <= 28) ? st : 1, salaryDay:Math.floor(Number(hrSetting_(ss, 'PAY_SALARY_DAY', '0'))) || 0, expDay:Math.floor(Number(hrSetting_(ss, 'EXP_PAY_DAY', '0'))) || 0, overrides:ov };
+}
+function hrCycleOf_(cfg, empId){
+  var o = (cfg.overrides && cfg.overrides[empId]) || {}, st = Math.floor(Number(o.start));
+  return { start:(st >= 1 && st <= 28) ? st : cfg.start, salaryDay:Math.floor(Number(o.salaryDay)) || cfg.salaryDay, expDay:Math.floor(Number(o.expDay)) || cfg.expDay };
+}
+// the period of month ym for one employee (empId '' = company default)
+function hrCycleFor_(cfg, ym, empId){
+  var c = hrCycleOf_(cfg, empId || ''), r = AttCore.monthRange(ym, c.start); return { from:r.from, to:r.to, start:c.start, salaryDay:c.salaryDay, expDay:c.expDay, month:ym };
+}
+// the widest period that covers everybody (for loading shared data once)
+function hrCycleUnion_(cfg, ym, ids){
+  var r = AttCore.monthRange(ym, cfg.start), from = r.from, to = r.to;
+  (ids || []).forEach(function(i){ var x = hrCycleFor_(cfg, ym, i); if (x.from < from) from = x.from; if (x.to > to) to = x.to; });
+  return { from:from, to:to };
+}
+// the named month that today falls in, for one employee
+function hrCycleNow_(cfg, empId){ return AttCore.cycleMonth(hrToday_(), hrCycleOf_(cfg, empId).start); }
+function hrSalaryDue_(cfg, ym, empId){ var c = hrCycleOf_(cfg, empId); return c.salaryDay ? AttCore.dayOf(ym, c.salaryDay) : ''; }
+// expense claims are paid in the month after the claim month
+function hrExpDue_(cfg, ym, empId){ var c = hrCycleOf_(cfg, empId); return c.expDay ? AttCore.dayOf(AttCore.addMonths(ym, 1), c.expDay) : ''; }
 function hrAttMonth(b){
   var g = hrAttGate_(b, 'att.view'); if (g.fail) return g.fail; var ss = g.ss;
-  var id = String(b.empId || ''), ym = String(b.month || hrToday_().slice(0,7)); if (!/^\d{4}-\d{2}$/.test(ym)) return { ok:false, error:'Month must look like 2026-12' };
-  var mr = AttCore.monthRange(ym), sh = hrAttShared_(ss, mr.from, mr.to), emp = sh.emps.map[id]; if (!emp) return { ok:false, error:'No such employee' };
+  var id = String(b.empId || ''), ym = String(b.month || hrCycleNow_(hrCycleCfg_(ss), '')); if (!/^\d{4}-\d{2}$/.test(ym)) return { ok:false, error:'Month must look like 2026-12' };
+  var cfg = hrCycleCfg_(ss), mr = hrCycleFor_(cfg, ym, id), sh = hrAttShared_(ss, mr.from, mr.to), emp = sh.emps.map[id]; if (!emp) return { ok:false, error:'No such employee' };
   var visits = hrAttVisits_([id], mr.from, mr.to), ctx = hrAttCtx_(ss, sh, emp, mr.from, mr.to, visits), days = AttCore.month(ctx, mr.from, mr.to);
   var year = Number(ym.slice(0,4)), mon = Number(ym.slice(5,7));
-  return { ok:true, empId:id, name:emp.name, month:ym, policy:{ policyId:ctx._pol.policyId, name:ctx._pol.name, source:ctx._pol.source, weeklyOff:ctx._pol.weeklyOff, halfDay:!!ctx._pol.halfDay }, days:days.map(function(d){ return { date:d.date, code:d.code, label:d.label, first:d.first, late:d.late }; }),
+  return { ok:true, empId:id, name:emp.name, month:ym, from:mr.from, to:mr.to, salaryDue:hrSalaryDue_(cfg, ym, id), policy:{ policyId:ctx._pol.policyId, name:ctx._pol.name, source:ctx._pol.source, weeklyOff:ctx._pol.weeklyOff, halfDay:!!ctx._pol.halfDay }, days:days.map(function(d){ return { date:d.date, code:d.code, label:d.label, first:d.first, late:d.late }; }),
     summary:AttCore.summarize(days, ctx._pol.lateMarksPerHalf, sh.today), balances:hrAttBalances_(ss, sh, emp, year, mon, ctx.rules),
     leaves:sh.req.filter(function(r){ return r.empId === id; }), corrections:sh.corr.filter(function(c){ return c.empId === id; }) };
 }
 function hrAttSummary(b){
   var g = hrAttGate_(b, 'att.view'); if (g.fail) return g.fail; var ss = g.ss;
-  var ym = String(b.month || hrToday_().slice(0,7)); if (!/^\d{4}-\d{2}$/.test(ym)) return { ok:false, error:'Month must look like 2026-12' };
-  var mr = AttCore.monthRange(ym), sh = hrAttShared_(ss, mr.from, mr.to), ids = hrAttPickIds_(sh, b);
+  var ym = String(b.month || hrCycleNow_(hrCycleCfg_(ss), '')); if (!/^\d{4}-\d{2}$/.test(ym)) return { ok:false, error:'Month must look like 2026-12' };
+  var cfg = hrCycleCfg_(ss), allIds = hrAttEmps_(ss).order, mr = hrCycleUnion_(cfg, ym, allIds), sh = hrAttShared_(ss, mr.from, mr.to), ids = hrAttPickIds_(sh, b);
   var visits = hrAttVisits_(ids, mr.from, mr.to), rows = ids.map(function(i){
-    var emp = sh.emps.map[i], ctx = hrAttCtx_(ss, sh, emp, mr.from, mr.to, visits), s = AttCore.summarize(AttCore.month(ctx, mr.from, mr.to), ctx._pol.lateMarksPerHalf, sh.today);
+    var cy = hrCycleFor_(cfg, ym, i), emp = sh.emps.map[i], ctx = hrAttCtx_(ss, sh, emp, cy.from, cy.to, visits), s = AttCore.summarize(AttCore.month(ctx, cy.from, cy.to), ctx._pol.lateMarksPerHalf, sh.today);
     var pend = sh.req.filter(function(r){ return r.empId === i && (r.status === 'PENDING_MGR' || r.status === 'PENDING_HR'); }).length + sh.corr.filter(function(c){ return c.empId === i && (c.status === 'PENDING_MGR' || c.status === 'PENDING_HR'); }).length;
-    return { empId:i, name:emp.name, designation:emp.designation, policy:ctx._pol.policyId, source:ctx._pol.source, summary:s, pending:pend };
+    return { empId:i, name:emp.name, designation:emp.designation, policy:ctx._pol.policyId, source:ctx._pol.source, summary:s, pending:pend, from:cy.from, to:cy.to };
   });
-  return { ok:true, month:ym, rows:rows, filter:{ managerId:String(b.managerId || ''), deep:b.deep === true || String(b.deep) === 'true', department:String(b.department || '') } };
+  return { ok:true, month:ym, from:AttCore.monthRange(ym, cfg.start).from, to:AttCore.monthRange(ym, cfg.start).to, rows:rows, filter:{ managerId:String(b.managerId || ''), deep:b.deep === true || String(b.deep) === 'true', department:String(b.department || '') } };
 }
 // everything for one month in one go, for the Excel download: summary, day-by-day codes, leave requests, corrections and holidays
 function hrAttExport(b){
   var g = hrAttGate_(b, 'att.view'); if (g.fail) return g.fail; var ss = g.ss;
-  var ym = String(b.month || hrToday_().slice(0,7)); if (!/^\d{4}-\d{2}$/.test(ym)) return { ok:false, error:'Month must look like 2026-12' };
-  var mr = AttCore.monthRange(ym), sh = hrAttShared_(ss, mr.from, mr.to), ids = hrAttPickIds_(sh, b);
+  var ym = String(b.month || hrCycleNow_(hrCycleCfg_(ss), '')); if (!/^\d{4}-\d{2}$/.test(ym)) return { ok:false, error:'Month must look like 2026-12' };
+  var cfg = hrCycleCfg_(ss), mr = AttCore.monthRange(ym, cfg.start), sh = hrAttShared_(ss, mr.from, mr.to), ids = hrAttPickIds_(sh, b);   // one grid for everybody: the company cycle
   var visits = hrAttVisits_(ids, mr.from, mr.to), dates = null, set = {}, mg = hrManagers_();
   var rows = ids.map(function(i){
     var emp = sh.emps.map[i], ctx = hrAttCtx_(ss, sh, emp, mr.from, mr.to, visits), days = AttCore.month(ctx, mr.from, mr.to); if (!dates) dates = days.map(function(d){ return d.date; }); set[i] = 1;
@@ -587,10 +627,10 @@ function hrMgrReports_(ss, entityId){
 function mgrAttList(entityId, pin, month){
   var main = SpreadsheetApp.openById(SHEET_ID), v = mgrVerify_(main, entityId, pin); if (!v) return { ok:false, error:'Incorrect ID or PIN' };
   var ss = hrSS_(); if (!ss) return hrNoSheet_(); if (!hrAttEnsure_(ss, false)) return { ok:false, retry:true, error:'Busy - please try again' };
-  var rp = hrMgrReports_(ss, String(entityId).trim()), ym = /^\d{4}-\d{2}$/.test(String(month || '')) ? month : hrToday_().slice(0,7), mr = AttCore.monthRange(ym), sh = hrAttShared_(ss, mr.from, mr.to), set = {};
+  var rp = hrMgrReports_(ss, String(entityId).trim()), ym = /^\d{4}-\d{2}$/.test(String(month || '')) ? month : hrCycleNow_(hrCycleCfg_(ss), ''), cfg = hrCycleCfg_(ss), mr = hrCycleUnion_(cfg, ym, rp.ids), sh = hrAttShared_(ss, mr.from, mr.to), set = {};
   rp.ids.forEach(function(i){ set[i] = 1; });
   var visits = hrAttVisits_(rp.ids, mr.from, mr.to), team = rp.ids.map(function(i){
-    var emp = sh.emps.map[i], ctx = hrAttCtx_(ss, sh, emp, mr.from, mr.to, visits), days = AttCore.month(ctx, mr.from, mr.to), t = days.filter(function(d){ return d.date === sh.today; })[0];
+    var cy = hrCycleFor_(cfg, ym, i), emp = sh.emps.map[i], ctx = hrAttCtx_(ss, sh, emp, cy.from, cy.to, visits), days = AttCore.month(ctx, cy.from, cy.to), t = days.filter(function(d){ return d.date === sh.today; })[0];
     return { empId:i, name:emp.name, today:t ? { code:t.code, label:t.label, first:t.first } : null, summary:AttCore.summarize(days, ctx._pol.lateMarksPerHalf, sh.today) }; });
   function nm(x){ var e = sh.emps.map[x.empId]; x.name = e ? e.name : x.empId; return x; }
   return { ok:true, month:ym, team:team,

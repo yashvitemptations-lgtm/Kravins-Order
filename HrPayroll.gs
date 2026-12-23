@@ -127,7 +127,7 @@ var PayCore = (function(){
 
 // ── sheet helpers ──
 var HR_PAY_PERMS = ['payroll.view', 'payroll.run', 'payroll.approve', 'payroll.pay', 'loan.edit'];
-var HR_PAY_SET = { PAY_DAY_BASIS:'WORKING', PAY_FIXED_DAYS:'26', PAY_ABSENT_RULE:'LIST_ONLY', PAY_ABSENT_ALLOW:'0', PAY_BASIS_OVERRIDES:'{}', PAY_SEPARATE_APPROVER:'N', PAY_INCENTIVE_MODE:'PAYROLL', PAY_INCENTIVE_STATUSES:'APPROVED,PAYABLE', COMPANY_NAME:'Kravins', COMPANY_ADDRESS:'' };
+var HR_PAY_SET = { PAY_CYCLE_START:'1', PAY_SALARY_DAY:'0', PAY_CYCLE_OVERRIDES:'{}', PAY_DAY_BASIS:'WORKING', PAY_FIXED_DAYS:'26', PAY_ABSENT_RULE:'LIST_ONLY', PAY_ABSENT_ALLOW:'0', PAY_BASIS_OVERRIDES:'{}', PAY_SEPARATE_APPROVER:'N', PAY_INCENTIVE_MODE:'PAYROLL', PAY_INCENTIVE_STATUSES:'APPROVED,PAYABLE', COMPANY_NAME:'Kravins', COMPANY_ADDRESS:'' };
 function hrPM_(v){ return v instanceof Date ? Utilities.formatDate(v, 'Asia/Kolkata', 'yyyy-MM-dd').slice(0, 7) : String(v || '').slice(0, 7); }
 function hrPayInit_(ss){
   if (hrSetting_(ss, 'PAY_INIT', '') === 'done') return;
@@ -256,10 +256,10 @@ function hrPayIncentViews_(){
 // what can go into this month's payroll: empId -> [{key,code,period,amount,status}]
 function hrPayIncentPool_(ss, month, set){
   var out = {}; if (set.incMode !== 'PAYROLL') return out;
-  var views = hrPayIncentViews_(), links = hrPayIncentLinks_(ss), end = AttCore.monthRange(month).to;
+  var views = hrPayIncentViews_(), links = hrPayIncentLinks_(ss), cfg = hrCycleCfg_(ss);
   Object.keys(views).forEach(function(k){
     var v = views[k]; if (links[k] || set.incStatuses.indexOf(v.status) < 0 || !(v.net > 0)) return;
-    var rg = IncentiveCore.periodRange(v.periodType, v.period); if (!rg || rg.to > end) return;
+    var rg = IncentiveCore.periodRange(v.periodType, v.period); if (!rg || rg.to > hrCycleFor_(cfg, month, v.empId).to) return;
     (out[v.empId] = out[v.empId] || []).push({ key:k, code:v.code, period:v.period, amount:v.net, status:v.status });
   });
   return out;
@@ -282,7 +282,7 @@ function hrPayPending_(sh, empId, from, to){
 
 // ── the calculation (called inside the lock) ──
 function hrPayCalcCore_(ss, month, onlyIds, actor){
-  var mr = AttCore.monthRange(month), sh = hrAttShared_(ss, mr.from, mr.to), set = hrPaySettings_(ss), dates = AttCore.range(mr.from, mr.to);
+  var cfg = hrCycleCfg_(ss), mr = hrCycleUnion_(cfg, month, hrAttEmps_(ss).order), sh = hrAttShared_(ss, mr.from, mr.to), set = hrPaySettings_(ss);
   var ids = onlyIds && onlyIds.length ? onlyIds : sh.emps.order.slice(), visits = hrAttVisits_(ids, mr.from, mr.to);
   var bank = {}; hrRows_(ss, 'HR_Employees').forEach(function(r){ if (r[0]) bank[String(r[0])] = !!(String(r[19]).trim() && String(r[18]).trim()); });
   var sal = {}; hrRows_(ss, 'HR_Salary').forEach(function(r){ if (!r[0]) return; var o = hrSalOut_(r); (sal[o.empId] = sal[o.empId] || []).push(o); });
@@ -294,6 +294,7 @@ function hrPayCalcCore_(ss, month, onlyIds, actor){
   var sheet = ss.getSheetByName('HR_PayLines'), now = new Date(), done = {}, out = [];
   ids.forEach(function(id){
     var emp = sh.emps.map[id]; if (!emp) return;
+    var mr = hrCycleFor_(cfg, month, id), dates = AttCore.range(mr.from, mr.to);   // this person's own period
     var ctx = hrAttCtx_(ss, sh, emp, mr.from, mr.to, visits), days = AttCore.month(ctx, mr.from, mr.to), pol = ctx._pol;
     var sum = AttCore.summarize(days, pol.lateMarksPerHalf, sh.today);
     if (sum.employed <= 0) return;
@@ -358,7 +359,7 @@ function hrPayCalcCore_(ss, month, onlyIds, actor){
 function hrPayConfig(b){
   var g = hrPayGate_(b, 'payroll.view'); if (g.fail) return g.fail; var ss = g.ss, set = hrPaySettings_(ss);
   var runs = hrRows_(ss, 'HR_PayRuns').filter(function(r){ return r[0]; }).map(hrRunOut_).sort(function(a, b2){ return a.month < b2.month ? 1 : -1; });
-  return { ok:true, version:HR_PAY_VERSION, settings:{ basis:set.basis, fixedDays:set.fixedDays, rule:set.rule, allow:set.allow, overrides:set.overrides, separateApprover:set.separateApprover, incMode:set.incMode, incStatuses:set.incStatuses.join(','), companyName:set.companyName, companyAddress:set.companyAddress },
+  return { ok:true, version:HR_PAY_VERSION, settings:{ cycleStart:Number(set.raw.PAY_CYCLE_START) || 1, salaryDay:Number(set.raw.PAY_SALARY_DAY) || 0, expDay:Number(hrSetting_(ss, 'EXP_PAY_DAY', '0')) || 0, cycleOverrides:set.raw.PAY_CYCLE_OVERRIDES, basis:set.basis, fixedDays:set.fixedDays, rule:set.rule, allow:set.allow, overrides:set.overrides, separateApprover:set.separateApprover, incMode:set.incMode, incStatuses:set.incStatuses.join(','), companyName:set.companyName, companyAddress:set.companyAddress },
     runs:runs, bases:PayCore.BASES, rules:PayCore.ABSENT_RULES, modes:PayCore.MODES };
 }
 function hrPayRun(b){
@@ -367,7 +368,7 @@ function hrPayRun(b){
   var hit = hrPayRunRow_(ss, month), lines = hrPayLines_(ss, month, false), paid = {};
   hrRows_(ss, 'HR_PayPayments').forEach(function(r){ if (hrPM_(r[1]) === month) paid[String(r[2])] = (paid[String(r[2])] || 0) + (Number(r[3]) || 0); });
   var pendItems = hrRows_(ss, 'HR_PayItems').filter(function(r){ return r[0] && hrPM_(r[2]) === month && String(r[7]) === 'PENDING'; }).length;
-  return { ok:true, month:month, run:hit ? hit.run : null, lines:lines.map(function(l){ var d = l.data || {};
+  var cfgR = hrCycleCfg_(ss), cyR = hrCycleFor_(cfgR, month, ''); return { ok:true, month:month, from:cyR.from, to:cyR.to, salaryDue:hrSalaryDue_(cfgR, month, ''), run:hit ? hit.run : null, lines:lines.map(function(l){ var d = l.data || {};
       return { empId:l.empId, name:l.name, designation:l.designation, department:l.department, workingDays:l.workingDays, paidDays:l.paidDays, lopDays:l.lopDays, gross:l.gross, deductions:l.deductions, net:l.net, employer:l.employer, status:l.status,
         exceptions:d.exceptions || [], paid:PayCore.r2(paid[l.empId] || 0), absentOpen:(d.lop && d.lop.unconfirmed) || 0 }; }),
     pendingItems:pendItems };
@@ -453,8 +454,8 @@ function hrPayWorkflow(b){
       if (!lines.length) return { ok:false, error:'No employees in this month - calculate first' };
       var crit = t.critical;
       if (act === 'freeze') {
-        var mr = AttCore.monthRange(month), sh = hrAttShared_(ss, mr.from, mr.to);
-        lines.forEach(function(l){ crit += hrPayPending_(sh, l.empId, mr.from, mr.to) > 0 && !(l.data.exceptions || []).some(function(e){ return e.code === 'PENDING_LEAVE'; }) ? 1 : 0; });
+        var cfg = hrCycleCfg_(ss), mr = hrCycleUnion_(cfg, month, lines.map(function(l){ return l.empId; })), sh = hrAttShared_(ss, mr.from, mr.to);
+        lines.forEach(function(l){ var cy = hrCycleFor_(cfg, month, l.empId); crit += hrPayPending_(sh, l.empId, cy.from, cy.to) > 0 && !(l.data.exceptions || []).some(function(e){ return e.code === 'PENDING_LEAVE'; }) ? 1 : 0; });
       }
       if (crit > 0) {
         if (!override) return { ok:false, error:crit + ' serious problem(s) in this month. Fix them, or give a written reason to go ahead anyway.', critical:crit };
@@ -633,6 +634,9 @@ function hrPaySetting(b){
     if (key === 'PAY_ABSENT_RULE' && PayCore.ABSENT_RULES.indexOf(val) < 0) return { ok:false, error:'Choose LIST_ONLY, AUTO or ALLOWANCE' };
     if ((key === 'PAY_FIXED_DAYS' || key === 'PAY_ABSENT_ALLOW') && !(Number(val) >= 0)) return { ok:false, error:'Enter a number' };
     if (key === 'PAY_FIXED_DAYS' && !(Number(val) > 0)) return { ok:false, error:'Enter a number above zero' };
+    if (key === 'PAY_CYCLE_START') { var cs = Math.floor(Number(val)); if (!(cs >= 1 && cs <= 28)) return { ok:false, error:'Start day must be from 1 to 28 (1 = calendar month, 21 = 21st to 20th)' }; val = String(cs); }
+    if (key === 'PAY_SALARY_DAY') { var sd = Math.floor(Number(val)); if (!(sd >= 0 && sd <= 31)) return { ok:false, error:'Salary pay day must be from 1 to 31 (0 = not set)' }; val = String(sd); }
+    if (key === 'PAY_CYCLE_OVERRIDES') { try { var co = JSON.parse(val || '{}'); Object.keys(co).forEach(function(k){ var x = co[k]; if (!x || typeof x !== 'object') throw new Error('bad'); if (x.start !== undefined && !(Number(x.start) >= 1 && Number(x.start) <= 28)) throw new Error('bad'); ['salaryDay', 'expDay'].forEach(function(f){ if (x[f] !== undefined && !(Number(x[f]) >= 1 && Number(x[f]) <= 31)) throw new Error('bad'); }); }); } catch (e) { return { ok:false, error:'Cycle overrides must look like {"E001":{"start":1,"salaryDay":30,"expDay":15}}' }; } }
     if (key === 'PAY_SEPARATE_APPROVER') val = val.toUpperCase() === 'Y' ? 'Y' : 'N';
     if (key === 'PAY_INCENTIVE_MODE') { val = val.toUpperCase(); if (val !== 'PAYROLL' && val !== 'SEPARATE') return { ok:false, error:'Choose PAYROLL or SEPARATE' }; }
     if (key === 'PAY_INCENTIVE_STATUSES') {
@@ -665,7 +669,8 @@ function hrPaySlipData_(ss, month, empId){
   (d.items || []).forEach(function(x){ (x.kind === 'ADD' ? earn : ded).push({ name:x.name, amount:x.amount }); });
   (d.loans || []).forEach(function(x){ if (x.amount > 0) ded.push({ name:(x.type === 'ADVANCE' ? 'Advance recovery ' : 'Loan recovery ') + x.loanId, amount:x.amount }); });
   var s = d.att.summary;
-  return { ok:true, company:{ name:set.companyName, address:set.companyAddress }, month:month, empId:empId, name:l.name, designation:l.designation, department:l.department, doj:e.doj || '',
+  var cfgS = hrCycleCfg_(ss), cyS = hrCycleFor_(cfgS, month, empId);
+  return { ok:true, company:{ name:set.companyName, address:set.companyAddress }, month:month, from:cyS.from, to:cyS.to, salaryDue:hrSalaryDue_(cfgS, month, empId), empId:empId, name:l.name, designation:l.designation, department:l.department, doj:e.doj || '',
     bank:{ name:e.bankName || '', last4:ac ? ac.slice(-4) : '' }, attendance:{ calendarDays:d.att.calDays, workingDays:l.workingDays, paidDays:l.paidDays, present:s.present, paidLeave:s.paidLeave, unpaidLeave:s.unpaidLeave, absent:s.absent, holidays:s.holidays, weeklyOffs:s.weeklyOff, lopDays:l.lopDays },
     earnings:earn.filter(function(x){ return x.amount > 0 || !x.pending; }), incentives:inc, reimbursements:reimb, deductions:ded.filter(function(x){ return x.amount > 0; }), gross:l.gross, totalDeductions:l.deductions, net:l.net,
     paidSoFar:PayCore.r2(paid), payStatus:paid <= 0 ? 'UNPAID' : (paid + 0.005 >= l.net ? 'PAID' : 'PART-PAID'), payments:pays, frozenAt:run.run.frozenAt };

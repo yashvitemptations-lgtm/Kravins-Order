@@ -108,7 +108,7 @@ var ExpCore = (function(){
 
 // ── sheet helpers ──
 var HR_EXP_PERMS = ['exp.view', 'exp.policy', 'exp.advance', 'exp.verify', 'exp.approve'];
-var HR_EXP_SET = { EXP_DEADLINE_DAYS:'20', EXP_BILL_ABOVE:'200', EXP_PAY_CHANNEL:'BOTH', EXP_DEFAULT_CLASS:'C', EXP_BILL_FOLDER:'' };
+var HR_EXP_SET = { EXP_PAY_DAY:'0', EXP_DEADLINE_DAYS:'20', EXP_BILL_ABOVE:'200', EXP_PAY_CHANNEL:'BOTH', EXP_DEFAULT_CLASS:'C', EXP_BILL_FOLDER:'' };
 var HR_EXP_SAMPLE = 'SAMPLE - edit before use';
 function hrExpInit_(ss){
   if (hrSetting_(ss, 'EXP_INIT', '') === 'done') return;
@@ -141,7 +141,7 @@ function hrExpGate_(b, perm, adminOnly, inLock){
 function hrExpSettings_(ss){
   var s = {}; Object.keys(HR_EXP_SET).forEach(function(k){ s[k] = hrSetting_(ss, k, HR_EXP_SET[k]); });
   var ch = String(s.EXP_PAY_CHANNEL).toUpperCase();
-  return { deadlineDays:Number(s.EXP_DEADLINE_DAYS) >= 0 ? Number(s.EXP_DEADLINE_DAYS) : 20, billAbove:Number(s.EXP_BILL_ABOVE) >= 0 ? Number(s.EXP_BILL_ABOVE) : 200,
+  return { payDay:Number(s.EXP_PAY_DAY) || 0, deadlineDays:Number(s.EXP_DEADLINE_DAYS) >= 0 ? Number(s.EXP_DEADLINE_DAYS) : 20, billAbove:Number(s.EXP_BILL_ABOVE) >= 0 ? Number(s.EXP_BILL_ABOVE) : 200,
     channel:['BOTH', 'SEPARATE', 'PAYROLL'].indexOf(ch) >= 0 ? ch : 'BOTH', defaultClass:String(s.EXP_DEFAULT_CLASS || 'C').toUpperCase(), billFolder:s.EXP_BILL_FOLDER };
 }
 function hrExpCats_(ss){
@@ -215,7 +215,7 @@ function hrExpPutClaim_(ss, c){
   if (c.line) hrPut_(ss.getSheetByName('Exp_Claims'), 'Exp_Claims', c.line, row); else { hrAppend_(ss, 'Exp_Claims', row); c.line = ss.getSheetByName('Exp_Claims').getLastRow(); }
 }
 function hrExpClaimView_(ss, c, emps){
-  var e = (emps || hrAttEmps_(ss)).map[c.empId] || {}, out = JSON.parse(JSON.stringify(c)); out.name = e.name || c.empId; out.designation = e.designation || ''; delete out.line;
+  var e = (emps || hrAttEmps_(ss)).map[c.empId] || {}, out = JSON.parse(JSON.stringify(c)); out.name = e.name || c.empId; out.designation = e.designation || ''; delete out.line; out.payDue = hrExpDue_(hrCycleCfg_(ss), c.month, c.empId);
   var ents = hrExpEntries_(ss).filter(function(x){ return x.claimId === c.claimId; });
   out.entries = ents.map(function(x){ var y = JSON.parse(JSON.stringify(x)); delete y.line; return y; });
   return out;
@@ -284,13 +284,13 @@ function hrExpTransition_(ss, claim, act, who, opts){
 }
 
 // ── employee self-service (own ID + PIN; acts only on his own claim) ──
-function hrExpMonthBounds_(ss, month){
-  var mr = AttCore.monthRange(month), set = hrExpSettings_(ss), d = new Date(mr.to + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + set.deadlineDays);
-  return { from:mr.from, to:mr.to, deadline:d.toISOString().slice(0, 10), today:hrToday_() };
+function hrExpMonthBounds_(ss, month, empId){
+  var cfg = hrCycleCfg_(ss), mr = hrCycleFor_(cfg, month, empId || ''), set = hrExpSettings_(ss), d = new Date(mr.to + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + set.deadlineDays);
+  return { from:mr.from, to:mr.to, deadline:d.toISOString().slice(0, 10), today:hrToday_(), payDue:hrExpDue_(cfg, month, empId || ''), nowMonth:hrCycleNow_(cfg, empId || '') };
 }
 function hrExpOpenCheck_(ss, empId, month){
-  var b = hrExpMonthBounds_(ss, month);
-  if (month > b.today.slice(0, 7)) return 'You cannot claim for a month that has not started';
+  var b = hrExpMonthBounds_(ss, month, empId);
+  if (month > b.nowMonth) return 'You cannot claim for a month that has not started';
   if (b.today > b.deadline) return 'The claim period for ' + month + ' closed on ' + b.deadline + ' - please ask HR';
   return '';
 }
@@ -298,7 +298,7 @@ function hrExpOpenCheck_(ss, empId, month){
 function hrExpCtx_(ss, empId){
   var emp = hrExpEmp_(ss, empId); if (!emp) return { error:'You are not in the HR employee list yet - please ask HR' };
   var pol = ExpCore.pickPolicy(hrExpPolicies_(ss), emp); if (!pol) return { error:'No expense policy applies to you - please ask HR' };
-  return { ss:ss, empId:empId, pol:pol, cats:hrExpCats_(ss), today:hrToday_(), byId:hrExpClaimsById_(ss),
+  return { ss:ss, cfg:hrCycleCfg_(ss), empId:empId, pol:pol, cats:hrExpCats_(ss), today:hrToday_(), byId:hrExpClaimsById_(ss),
     mine:hrExpEntries_(ss).filter(function(e){ return e.empId === empId; }) };
 }
 // checks one expense line; returns { error } or { e (the entry to store), cur (the existing entry when changing one) }
@@ -306,7 +306,7 @@ function hrExpLineCheck_(ctx, b){
   var date = String(b.date || '').trim(), cat = String(b.category || '').trim(), id = String(b.entryId || '');
   if (!AttCore.validDate(date)) return { error:'Enter the date of the expense' };
   if (date > ctx.today) return { error:'The date is in the future' };
-  var month = date.slice(0, 7), chk = hrExpOpenCheck_(ctx.ss, ctx.empId, month); if (chk) return { error:chk };
+  var month = AttCore.cycleMonth(date, hrCycleOf_(ctx.cfg, ctx.empId).start), chk = hrExpOpenCheck_(ctx.ss, ctx.empId, month); if (chk) return { error:chk };
   var c = ctx.cats[cat]; if (!c || !c.active || c.kind === 'FIXED') return { error:'Choose a category' };
   var city = String(b.city || '').trim(), qty = Number(b.qty) || 0, veh = String(b.vehicle || '').trim().toUpperCase(), amt = Number(b.amount) || 0;
   var bill = String(b.billNo || '').trim(), link = String(b.billLink || '').trim(), rem = String(b.remarks || '').trim().slice(0, 300);
@@ -335,18 +335,18 @@ function hrExpStoreEntry_(ss, e){
 function selfExpMonth(b){
   return hrSelfRun_(b, function(s){
     var ss = s.ss; if (!hrExpEnsure_(ss, false)) return { ok:false, retry:true, error:'Busy - please try again' };
-    var month = ExpCore.validMonth(b.month) ? String(b.month) : hrToday_().slice(0, 7), emp = hrExpEmp_(ss, s.empId), bounds = hrExpMonthBounds_(ss, month);
+    var month = ExpCore.validMonth(b.month) ? String(b.month) : hrCycleNow_(hrCycleCfg_(ss), s.empId), emp = hrExpEmp_(ss, s.empId), bounds = hrExpMonthBounds_(ss, month, s.empId);
     var pol = ExpCore.pickPolicy(hrExpPolicies_(ss), emp), cats = hrExpCats_(ss), claims = hrExpClaims_(ss).filter(function(c){ return c.empId === s.empId; });
     var byId = {}; claims.forEach(function(c){ byId[c.claimId] = c; });
     var mClaims = claims.filter(function(c){ return c.month === month; }).sort(function(a, c){ return a.claimId < c.claimId ? -1 : 1; });
     var openClaim = mClaims.filter(function(c){ return ['DRAFT', 'RETURNED'].indexOf(c.status) >= 0; })[0] || null;
     var ents = hrExpEntries_(ss).filter(function(e){ return e.empId === s.empId && e.month === month; }).map(function(e){ e.editable = hrExpIsOpen_(e, byId); delete e.line; return e; }).sort(function(a, c){ return a.date < c.date ? -1 : 1; });
     var pend = ents.filter(function(e){ return e.editable; }), t = hrExpClaimTotals_(ents), pt = hrExpClaimTotals_(pend), advs = hrExpAdvances_(ss), rules = pol ? pol.rules : {};
-    var cv = function(c){ return { claimId:c.claimId, status:c.status, claimed:c.claimed, allowed:c.allowed, approved:c.approved, advanceAdj:c.advanceAdj, net:c.net, channel:c.channel, mgrNote:c.mgrNote, verNote:c.verNote, payRef:c.payRef, payDate:c.payDate, mgrBy:c.mgrBy }; };
+    var cv = function(c){ return { claimId:c.claimId, status:c.status, claimed:c.claimed, allowed:c.allowed, approved:c.approved, advanceAdj:c.advanceAdj, net:c.net, channel:c.channel, mgrNote:c.mgrNote, verNote:c.verNote, payRef:c.payRef, payDate:c.payDate, mgrBy:c.mgrBy, payDue:bounds.payDue }; };
     return { ok:true, empId:s.empId, name:s.name, month:month, policy:pol ? { name:pol.name, rules:rules } : null, noPolicy:!pol,
       categories:Object.keys(cats).map(function(k){ return cats[k]; }).filter(function(c){ return c.active && c.kind !== 'FIXED'; }),
       vehicles:Object.keys(rules.km || {}), cities:hrRows_(ss, 'Exp_Cities').map(function(r){ return String(r[0]); }).filter(function(x){ return x; }),
-      entries:ents, totals:t, pendingTotals:pt, pendingCount:pend.length, claims:mClaims.map(cv), claim:openClaim ? cv(openClaim) : null,
+      from:bounds.from, to:bounds.to, payDue:bounds.payDue, nowMonth:bounds.nowMonth, entries:ents, totals:t, pendingTotals:pt, pendingCount:pend.length, claims:mClaims.map(cv), claim:openClaim ? cv(openClaim) : null,
       canSubmit:!!(pend.length || openClaim) && !(bounds.today > bounds.deadline), deadline:bounds.deadline, closed:bounds.today > bounds.deadline, advanceOutstanding:hrExpOutstanding_(advs, s.empId),
       history:claims.sort(function(a, c){ return a.month < c.month ? 1 : -1; }).slice(0, 8).map(function(c){ return { claimId:c.claimId, month:c.month, status:c.status, approved:c.approved, net:c.net }; }) };
   });
@@ -401,7 +401,7 @@ function selfExpSubmit(b){
     var claim = hrExpClaims_(ss).filter(function(c){ return c.empId === s.empId && c.month === month && ['DRAFT', 'RETURNED'].indexOf(c.status) >= 0; })[0];
     var cats = hrExpCats_(ss), set = hrExpSettings_(ss), mine = hrExpEntries_(ss).filter(function(e){ return e.empId === s.empId && e.month === month; });
     // fixed monthly allowances of the policy become entries (once for the month, whatever claim they are in)
-    var mb = hrExpMonthBounds_(ss, month), fdate = mb.to <= mb.today ? mb.to : mb.today;
+    var mb = hrExpMonthBounds_(ss, month, s.empId), fdate = mb.to <= mb.today ? mb.to : mb.today;
     Object.keys(pol.rules.fixed || {}).forEach(function(code){
       var cc = cats[code]; if (!cc || cc.kind !== 'FIXED' || !cc.active || !(Number(pol.rules.fixed[code]) > 0)) return;
       if (mine.some(function(e){ return e.category === code; })) return;
@@ -513,6 +513,7 @@ function hrExpSetting(b){
     if (!HR_EXP_SET.hasOwnProperty(key) || key === 'EXP_BILL_FOLDER') return { ok:false, error:'Unknown setting' };
     if (key === 'EXP_PAY_CHANNEL') { val = val.toUpperCase(); if (['BOTH', 'SEPARATE', 'PAYROLL'].indexOf(val) < 0) return { ok:false, error:'Choose BOTH, SEPARATE or PAYROLL' }; }
     if ((key === 'EXP_DEADLINE_DAYS' || key === 'EXP_BILL_ABOVE') && !(Number(val) >= 0)) return { ok:false, error:'Enter a number' };
+    if (key === 'EXP_PAY_DAY') { var pd = Math.floor(Number(val)); if (!(pd >= 0 && pd <= 31)) return { ok:false, error:'Pay day must be from 1 to 31 (0 = not set)' }; val = String(pd); }
     if (key === 'EXP_DEFAULT_CLASS') { val = val.toUpperCase(); if (!/^[A-Z0-9]{1,3}$/.test(val)) return { ok:false, error:'Class is a short code like C' }; }
     var h = hrFindRow_(ss, 'HR_Settings', 0, key); if (h) h.sh.getRange(h.line, 2).setValue(val); else hrAppend_(ss, 'HR_Settings', [key, val, 'Expense setting']);
     hrAudit_(ss, 'SETTING', a.actor, key, h ? { value:h.row[1] } : null, { value:val }); return { ok:true, message:key + ' saved' };

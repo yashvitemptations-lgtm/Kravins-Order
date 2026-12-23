@@ -187,4 +187,52 @@ T('settings: categories, cities and policies are plain data; bad rules refused; 
  ok(e.X.hrExpPolicySave(Object.assign({},AD,{policyId:'P002',name:'Seniors',designations:'Manager',rules:{da:{A:900,B:700,C:500}}})));assert.ok(ok(e.X.hrExpConfig(AD)).policies.length>=2);
  const rep=ok(e.X.hrExpReport(Object.assign({},AD,{month:'2026-03'})));assert.ok(JSON.stringify(rep).includes('SMABD1'));
  const x=ok(e.X.hrExpExport(Object.assign({},AD,{month:'2026-03'})));assert.strictEqual(x.claims.length,2);assert.ok(x.entries.length>=3);near(rep.byEmployee.filter(r=>r.empId==='SMABD1')[0].allowed,3400);});
+
+// ───── pay cycle (21st to 20th) ─────
+T('cycle: pure helpers (period, which month a date belongs to, pay dates)',()=>{
+ const A=X0.AttCore;
+ assert.deepStrictEqual(JSON.parse(JSON.stringify(A.monthRange('2026-12',21))),{from:'2026-11-21',to:'2026-12-20'});
+ assert.deepStrictEqual(JSON.parse(JSON.stringify(A.monthRange('2027-01',21))),{from:'2026-12-21',to:'2027-01-20'},'across the year end');
+ assert.deepStrictEqual(JSON.parse(JSON.stringify(A.monthRange('2026-02',1))),{from:'2026-02-01',to:'2026-02-28'},'start 1 is the calendar month');
+ assert.deepStrictEqual(JSON.parse(JSON.stringify(A.monthRange('2026-02'))),{from:'2026-02-01',to:'2026-02-28'});
+ assert.strictEqual(A.cycleMonth('2026-11-21',21),'2026-12');assert.strictEqual(A.cycleMonth('2026-12-20',21),'2026-12');assert.strictEqual(A.cycleMonth('2026-12-21',21),'2027-01');assert.strictEqual(A.cycleMonth('2026-12-31',1),'2026-12');
+ assert.strictEqual(A.addMonths('2026-12',1),'2027-01');assert.strictEqual(A.addMonths('2026-01',-1),'2025-12');
+ assert.strictEqual(A.dayOf('2027-02',31),'2027-02-28');assert.strictEqual(A.dayOf('2027-01',10),'2027-01-10');});
+T('cycle: settings are validated; claims follow the cycle; paid on the 10th of the next month; one person can have their own cycle',()=>{
+ const e=setup();withMgr(e);ok(e.X.hrExpConfig(AD));rules(e,{da:{A:500,B:400,C:300},km:{BIKE:4},limits:{},fixed:{},maxKmDay:200});
+ const ps=(k,v)=>e.X.hrPaySetting(Object.assign({},AD,{key:k,value:v}));
+ bad(ps('PAY_CYCLE_START','30'),/1 to 28/);bad(ps('PAY_SALARY_DAY','40'),/1 to 31/);bad(ps('PAY_CYCLE_OVERRIDES','{"X":{"start":40}}'),/Cycle overrides/);bad(e.X.hrExpSetting(Object.assign({},AD,{key:'EXP_PAY_DAY',value:'45'})),/1 to 31/);
+ ok(ps('PAY_CYCLE_START','21'));ok(ps('PAY_SALARY_DAY','25'));ok(e.X.hrExpSetting(Object.assign({},AD,{key:'EXP_PAY_DAY',value:'10'})));
+ // today is 5 April: the running cycle is 21 Mar - 20 Apr = "2026-04"
+ const cur=ok(e.X.selfExpMonth(S1));assert.strictEqual(cur.month,'2026-04');assert.strictEqual(cur.from,'2026-03-21');assert.strictEqual(cur.to,'2026-04-20');assert.strictEqual(cur.payDue,'2026-05-10');
+ const m3=month(e);assert.strictEqual(m3.from,'2026-02-21');assert.strictEqual(m3.to,'2026-03-20');assert.strictEqual(m3.payDue,'2026-04-10');
+ ok(ent(e,{date:'2026-03-18',category:'DA',city:'Ahmedabad'}));ok(ent(e,{date:'2026-03-25',category:'DA',city:'Ahmedabad'}));
+ assert.deepStrictEqual(month(e).entries.map(x=>x.date),['2026-03-18'],'18 March is in the March cycle');
+ const a=ok(e.X.selfExpMonth(Object.assign({},S1,{month:'2026-04'})));assert.deepStrictEqual(a.entries.map(x=>x.date),['2026-03-25'],'25 March belongs to the April cycle');
+ bad(ent(e,{date:'2026-04-22',category:'DA',city:'Ahmedabad'}),/not started|future/i,'22 April is in the May cycle, which has not started');
+ const s=ok(e.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})));assert.strictEqual(month(e).claims[0].payDue,'2026-04-10');
+ assert.strictEqual(ok(e.X.hrExpClaims(Object.assign({},AD,{month:'2026-03'}))).claims[0].payDue,'2026-04-10');
+ // an individual on the calendar month
+ ok(ps('PAY_CYCLE_OVERRIDES','{"SMABD1":{"start":1,"expDay":15}}'));
+ const c=ok(e.X.selfExpMonth(Object.assign({},S1,{month:'2026-03'})));assert.strictEqual(c.from,'2026-03-01');assert.strictEqual(c.to,'2026-03-31');assert.strictEqual(c.payDue,'2026-04-15');
+ ok(ent(e,{date:'2026-03-26',category:'DA',city:'Ahmedabad'}));assert.ok(month(e).entries.some(x=>x.date==='2026-03-26'),'now 26 March is in March for this person');});
+T('cycle: payroll period, working days, salary due date and attendance follow the cycle (per person override too)',()=>{
+ const e=setup();const ps=(k,v)=>ok(e.X.hrPaySetting(Object.assign({},AD,{key:k,value:v})));
+ const cal=ok(e.X.hrPayCalculate(Object.assign({},AD,{month:'2026-03'})));
+ const wd=r=>ok(e.X.hrPayRun(Object.assign({},AD,{month:'2026-03'}))).lines.filter(l=>l.empId==='SMABD1')[0].workingDays;
+ const calWd=wd();
+ const e2=setup();const ps2=(k,v)=>ok(e2.X.hrPaySetting(Object.assign({},AD,{key:k,value:v})));ps2('PAY_CYCLE_START','21');ps2('PAY_SALARY_DAY','25');
+ ok(e2.X.hrPayCalculate(Object.assign({},AD,{month:'2026-03'})));const r=ok(e2.X.hrPayRun(Object.assign({},AD,{month:'2026-03'})));
+ assert.strictEqual(r.from,'2026-02-21');assert.strictEqual(r.to,'2026-03-20');assert.strictEqual(r.salaryDue,'2026-03-25');
+ const cw=r.lines.filter(l=>l.empId==='SMABD1')[0].workingDays;assert.ok(cw>0&&cw<calWd,'joined 4 March: fewer working days in 21 Feb-20 Mar ('+cw+') than in March ('+calWd+')');
+ const at=ok(e2.X.hrAttMonth(Object.assign({},AD,{empId:'SMABD1',month:'2026-03'})));assert.strictEqual(at.days[0].date,'2026-02-21');assert.strictEqual(at.days[at.days.length-1].date,'2026-03-20');assert.strictEqual(at.salaryDue,'2026-03-25');
+ const sm=ok(e2.X.hrAttSummary(Object.assign({},AD,{month:'2026-03'})));assert.strictEqual(sm.from,'2026-02-21');
+ // SMABD2 stays on calendar months
+ ps2('PAY_CYCLE_OVERRIDES','{"SMABD2":{"start":1,"salaryDay":30}}');
+ const a2=ok(e2.X.hrAttMonth(Object.assign({},AD,{empId:'SMABD2',month:'2026-03'})));assert.strictEqual(a2.days[0].date,'2026-03-01');assert.strictEqual(a2.days.length,31);assert.strictEqual(a2.salaryDue,'2026-03-30');
+ const a1=ok(e2.X.hrAttMonth(Object.assign({},AD,{empId:'SMABD1',month:'2026-03'})));assert.strictEqual(a1.days[0].date,'2026-02-21');
+ const sm2=ok(e2.X.hrAttSummary(Object.assign({},AD,{month:'2026-03'})));assert.strictEqual(sm2.rows.filter(x=>x.empId==='SMABD2')[0].to,'2026-03-31');assert.strictEqual(sm2.rows.filter(x=>x.empId==='SMABD1')[0].to,'2026-03-20');
+ e2.X.hrPayCalculate(Object.assign({},AD,{month:'2026-03'}));
+ const slip=(()=>{ok(e2.X.hrPayWorkflow(Object.assign({},AD,{month:'2026-03',act:'verify',override:'test'})));return 1;})();});
+
 console.log('\n'+n+' tests passed');

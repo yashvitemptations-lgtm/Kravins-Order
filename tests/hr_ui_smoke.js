@@ -10,7 +10,7 @@ let STEP='start',PG=null;const step=n=>{STEP=n;};
  const br=await chromium.launch();const pg=PG=await br.newPage({viewport:{width:1100,height:900}});
  const errs=[];pg.on('console',m=>console.log('  [page]',m.type(),m.text().slice(0,160)));pg.on('pageerror',x=>errs.push(String(x)));pg.on('console',m=>{if(m.type()==='error')errs.push(m.text());});
  await pg.route('https://script.google.com/**',async r=>{const u=r.request().url();
-   if(r.request().method()==='GET'){return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.28-dev17'})});}
+   if(r.request().method()==='GET'){return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.29-dev18'})});}
    const b=JSON.parse(r.request().postData());const fn=e.X[b.action];const out=fn?fn(b):{ok:false,error:'no such action '+b.action};
    r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify(out)});});
  await pg.goto('file://'+require('path').resolve(__dirname,'../../kravins-order-dev/hr.html'));
