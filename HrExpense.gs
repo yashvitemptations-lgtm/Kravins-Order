@@ -189,18 +189,25 @@ function hrExpPutEntry_(ss, line, e){
   hrPut_(ss.getSheetByName('Exp_Entries'), 'Exp_Entries', line, [e.entryId, e.empId, e.date, e.category, e.city, e.qty, e.vehicle, e.claimed, e.allowed, e.basis, e.billNo, e.billLink, e.remarks, e.month, e.claimId, e.status, new Date()]);
 }
 // re-prices every open (not yet submitted) entry of this employee and month; what the employee sees is always the computed figure
+function hrExpClaimsById_(ss){ var m = {}; hrExpClaims_(ss).forEach(function(c){ m[c.claimId] = c; }); return m; }
+// an entry can still be changed while it belongs to no claim yet, or to a claim that is a draft or was returned
+function hrExpIsOpen_(e, byId){ if (!e.claimId) return true; var c = byId[e.claimId]; return !!c && ['DRAFT', 'RETURNED'].indexOf(c.status) >= 0; }
+// prices every entry of this employee and month together (daily limits count all of them) but only rewrites the open ones, and only when a figure changed
 function hrExpRecalc_(ss, empId, month){
   var emp = hrExpEmp_(ss, empId); if (!emp) return { ok:false, error:'You are not in the HR employee list yet - please ask HR' };
-  var all = hrExpEntries_(ss).filter(function(e){ return e.empId === empId && e.month === month; });
-  var claim = hrExpClaims_(ss).filter(function(c){ return c.empId === empId && c.month === month; })[0];
-  if (claim && ['DRAFT', 'RETURNED'].indexOf(claim.status) < 0) return { ok:true, locked:true, entries:all };
+  var all = hrExpEntries_(ss).filter(function(e){ return e.empId === empId && e.month === month; }), byId = hrExpClaimsById_(ss);
   var cats = hrExpCats_(ss), priced = hrExpPrice_(ss, emp, all.map(function(e){ var c = cats[e.category]; e.rawAmount = (c && (c.kind === 'ACTUAL' || c.kind === 'OTHER')) ? e.claimed : 0; return e; }));
   if (priced.error) return { ok:false, error:priced.error };
   var by = {}; priced.lines.forEach(function(l){ by[l.entryId] = l; });
-  all.forEach(function(e){ var l = by[e.entryId]; if (!l) return; e.claimed = l.claimed; e.allowed = l.allowed; e.basis = l.basis; e.flags = l.flags; e.cls = l.cls; hrExpPutEntry_(ss, e.line, e); });
-  return { ok:true, locked:false, entries:all, policy:priced.policy, totals:{ claimed:priced.claimed, allowed:priced.allowed } };
+  var open = [];
+  all.forEach(function(e){
+    var l = by[e.entryId]; e.open = hrExpIsOpen_(e, byId); if (!l) return;
+    if (!e.open) return;
+    var changed = e.claimed !== l.claimed || e.allowed !== l.allowed || e.basis !== l.basis;
+    e.claimed = l.claimed; e.allowed = l.allowed; e.basis = l.basis; e.flags = l.flags; e.cls = l.cls; if (changed) hrExpPutEntry_(ss, e.line, e); open.push(e);
+  });
+  return { ok:true, entries:all, open:open, policy:priced.policy, totals:{ claimed:priced.claimed, allowed:priced.allowed } };
 }
-
 // ── shared helpers for the routes ──
 function hrExpNow_(){ return Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd HH:mm'); }
 function hrExpPutClaim_(ss, c){
@@ -285,50 +292,93 @@ function hrExpOpenCheck_(ss, empId, month){
   var b = hrExpMonthBounds_(ss, month);
   if (month > b.today.slice(0, 7)) return 'You cannot claim for a month that has not started';
   if (b.today > b.deadline) return 'The claim period for ' + month + ' closed on ' + b.deadline + ' - please ask HR';
-  var c = hrExpClaims_(ss).filter(function(x){ return x.empId === empId && x.month === month; })[0];
-  if (c && ['DRAFT', 'RETURNED'].indexOf(c.status) < 0) return 'The claim for ' + month + ' is already ' + c.status.replace(/_/g, ' ').toLowerCase();
   return '';
+}
+// everything needed to check an entry: category list, policy, the employee's current entries (so duplicates are found across all of the month's claims)
+function hrExpCtx_(ss, empId){
+  var emp = hrExpEmp_(ss, empId); if (!emp) return { error:'You are not in the HR employee list yet - please ask HR' };
+  var pol = ExpCore.pickPolicy(hrExpPolicies_(ss), emp); if (!pol) return { error:'No expense policy applies to you - please ask HR' };
+  return { ss:ss, empId:empId, pol:pol, cats:hrExpCats_(ss), today:hrToday_(), byId:hrExpClaimsById_(ss),
+    mine:hrExpEntries_(ss).filter(function(e){ return e.empId === empId; }) };
+}
+// checks one expense line; returns { error } or { e (the entry to store), cur (the existing entry when changing one) }
+function hrExpLineCheck_(ctx, b){
+  var date = String(b.date || '').trim(), cat = String(b.category || '').trim(), id = String(b.entryId || '');
+  if (!AttCore.validDate(date)) return { error:'Enter the date of the expense' };
+  if (date > ctx.today) return { error:'The date is in the future' };
+  var month = date.slice(0, 7), chk = hrExpOpenCheck_(ctx.ss, ctx.empId, month); if (chk) return { error:chk };
+  var c = ctx.cats[cat]; if (!c || !c.active || c.kind === 'FIXED') return { error:'Choose a category' };
+  var city = String(b.city || '').trim(), qty = Number(b.qty) || 0, veh = String(b.vehicle || '').trim().toUpperCase(), amt = Number(b.amount) || 0;
+  var bill = String(b.billNo || '').trim(), link = String(b.billLink || '').trim(), rem = String(b.remarks || '').trim().slice(0, 300);
+  var others = ctx.mine.filter(function(x){ return x.entryId !== id; }), ref = function(x){ return x.claimId ? ' (already in claim ' + x.claimId + ')' : ''; };
+  if (c.kind === 'DA') { if (!city) return { error:'Enter the city for the daily allowance' }; var d1 = others.filter(function(x){ return x.date === date && x.category === cat; })[0]; if (d1) return { error:'Daily allowance is already entered for ' + date + ref(d1) }; }
+  if (c.kind === 'KM') { if (!(qty > 0)) return { error:'Enter the kilometres' }; if (!(ctx.pol.rules.km && ctx.pol.rules.km[veh] !== undefined)) return { error:'Choose the vehicle' };
+    var d2 = others.filter(function(x){ return x.date === date && x.category === cat && x.vehicle === veh && Number(x.qty) === qty; })[0]; if (d2) return { error:'The same ' + qty + ' km on ' + veh + ' is already entered for ' + date + ref(d2) }; }
+  if (c.kind === 'ACTUAL' || c.kind === 'OTHER') { if (!(amt > 0)) return { error:'Enter the amount' };
+    var d3 = others.filter(function(x){ return x.date === date && x.category === cat && ExpCore.r2(x.claimed) === ExpCore.r2(amt) && String(x.billNo || '').toLowerCase() === bill.toLowerCase() && String(x.city || '').toLowerCase() === city.toLowerCase(); })[0];
+    if (d3) return { error:'This expense is already entered: ' + date + ', ' + c.name + ', ' + ExpCore.r2(amt) + (bill ? ', bill ' + bill : '') + ref(d3) }; }
+  if (bill) { var d4 = others.filter(function(x){ return x.billNo && x.billNo.toLowerCase() === bill.toLowerCase(); })[0]; if (d4) return { error:'Bill number ' + bill + ' is already entered' + ref(d4) }; }
+  var cur = null;
+  if (id) {
+    cur = ctx.mine.filter(function(x){ return x.entryId === id; })[0]; if (!cur) return { error:'This is not one of your entries' };
+    if (!hrExpIsOpen_(cur, ctx.byId)) return { error:'This entry is already part of claim ' + cur.claimId + ' and cannot be changed' };
+    if (cur.month !== month) return { error:'Delete this entry and add it again to change the month' };
+  }
+  var e = { entryId:id, empId:ctx.empId, date:date, category:cat, city:city, qty:c.kind === 'KM' ? qty : 0, vehicle:c.kind === 'KM' ? veh : '',
+    claimed:(c.kind === 'ACTUAL' || c.kind === 'OTHER') ? ExpCore.r2(amt) : 0, allowed:0, basis:'', billNo:bill, billLink:link, remarks:rem, month:month, claimId:cur ? cur.claimId : '', status:'ACTIVE', line:cur ? cur.line : 0 };
+  return { e:e, cur:cur };
+}
+function hrExpStoreEntry_(ss, e){
+  if (e.line) hrExpPutEntry_(ss, e.line, e);
+  else { if (!e.entryId) e.entryId = hrPayNextId_(ss, 'Exp_Entries', 'EX'); hrAppend_(ss, 'Exp_Entries', [e.entryId, e.empId, e.date, e.category, e.city, e.qty, e.vehicle, e.claimed, e.allowed, e.basis, e.billNo, e.billLink, e.remarks, e.month, e.claimId, e.status, new Date()]); }
 }
 function selfExpMonth(b){
   return hrSelfRun_(b, function(s){
     var ss = s.ss; if (!hrExpEnsure_(ss, false)) return { ok:false, retry:true, error:'Busy - please try again' };
     var month = ExpCore.validMonth(b.month) ? String(b.month) : hrToday_().slice(0, 7), emp = hrExpEmp_(ss, s.empId), bounds = hrExpMonthBounds_(ss, month);
     var pol = ExpCore.pickPolicy(hrExpPolicies_(ss), emp), cats = hrExpCats_(ss), claims = hrExpClaims_(ss).filter(function(c){ return c.empId === s.empId; });
-    var claim = claims.filter(function(c){ return c.month === month; })[0] || null;
-    var ents = hrExpEntries_(ss).filter(function(e){ return e.empId === s.empId && e.month === month; }).map(function(e){ delete e.line; return e; }).sort(function(a, c){ return a.date < c.date ? -1 : 1; });
-    var t = hrExpClaimTotals_(ents), advs = hrExpAdvances_(ss), rules = pol ? pol.rules : {};
+    var byId = {}; claims.forEach(function(c){ byId[c.claimId] = c; });
+    var mClaims = claims.filter(function(c){ return c.month === month; }).sort(function(a, c){ return a.claimId < c.claimId ? -1 : 1; });
+    var openClaim = mClaims.filter(function(c){ return ['DRAFT', 'RETURNED'].indexOf(c.status) >= 0; })[0] || null;
+    var ents = hrExpEntries_(ss).filter(function(e){ return e.empId === s.empId && e.month === month; }).map(function(e){ e.editable = hrExpIsOpen_(e, byId); delete e.line; return e; }).sort(function(a, c){ return a.date < c.date ? -1 : 1; });
+    var pend = ents.filter(function(e){ return e.editable; }), t = hrExpClaimTotals_(ents), pt = hrExpClaimTotals_(pend), advs = hrExpAdvances_(ss), rules = pol ? pol.rules : {};
+    var cv = function(c){ return { claimId:c.claimId, status:c.status, claimed:c.claimed, allowed:c.allowed, approved:c.approved, advanceAdj:c.advanceAdj, net:c.net, channel:c.channel, mgrNote:c.mgrNote, verNote:c.verNote, payRef:c.payRef, payDate:c.payDate, mgrBy:c.mgrBy }; };
     return { ok:true, empId:s.empId, name:s.name, month:month, policy:pol ? { name:pol.name, rules:rules } : null, noPolicy:!pol,
       categories:Object.keys(cats).map(function(k){ return cats[k]; }).filter(function(c){ return c.active && c.kind !== 'FIXED'; }),
       vehicles:Object.keys(rules.km || {}), cities:hrRows_(ss, 'Exp_Cities').map(function(r){ return String(r[0]); }).filter(function(x){ return x; }),
-      entries:ents, totals:t, claim:claim ? { claimId:claim.claimId, status:claim.status, claimed:claim.claimed, allowed:claim.allowed, approved:claim.approved, advanceAdj:claim.advanceAdj, net:claim.net, channel:claim.channel,
-        mgrNote:claim.mgrNote, verNote:claim.verNote, payRef:claim.payRef, payDate:claim.payDate, mgrBy:claim.mgrBy } : null,
-      locked:!!(claim && ['DRAFT', 'RETURNED'].indexOf(claim.status) < 0), deadline:bounds.deadline, advanceOutstanding:hrExpOutstanding_(advs, s.empId),
+      entries:ents, totals:t, pendingTotals:pt, pendingCount:pend.length, claims:mClaims.map(cv), claim:openClaim ? cv(openClaim) : null,
+      canSubmit:!!(pend.length || openClaim) && !(bounds.today > bounds.deadline), deadline:bounds.deadline, closed:bounds.today > bounds.deadline, advanceOutstanding:hrExpOutstanding_(advs, s.empId),
       history:claims.sort(function(a, c){ return a.month < c.month ? 1 : -1; }).slice(0, 8).map(function(c){ return { claimId:c.claimId, month:c.month, status:c.status, approved:c.approved, net:c.net }; }) };
   });
 }
 function selfExpEntrySave(b){
   return hrSelfRun_(b, function(s){ return lockedRun_(function(){
-    var ss = s.ss; hrExpEnsure_(ss, true);
-    var date = String(b.date || ''), cat = String(b.category || '').trim(), emp = hrExpEmp_(ss, s.empId);
-    if (!AttCore.validDate(date)) return { ok:false, error:'Enter the date of the expense' };
-    if (date > hrToday_()) return { ok:false, error:'The date is in the future' };
-    var month = date.slice(0, 7), chk = hrExpOpenCheck_(ss, s.empId, month); if (chk) return { ok:false, error:chk };
-    var cats = hrExpCats_(ss), c = cats[cat]; if (!c || !c.active || c.kind === 'FIXED') return { ok:false, error:'Choose a category' };
-    var pol = ExpCore.pickPolicy(hrExpPolicies_(ss), emp); if (!pol) return { ok:false, error:'No expense policy applies to you - please ask HR' };
-    var city = String(b.city || '').trim(), qty = Number(b.qty) || 0, veh = String(b.vehicle || '').trim().toUpperCase(), amt = Number(b.amount) || 0;
-    var bill = String(b.billNo || '').trim(), link = String(b.billLink || '').trim(), rem = String(b.remarks || '').trim().slice(0, 300), mine = hrExpEntries_(ss).filter(function(e){ return e.empId === s.empId; }), id = String(b.entryId || '');
-    if (c.kind === 'DA') { if (!city) return { ok:false, error:'Enter the city for the daily allowance' }; if (mine.some(function(e){ return e.date === date && e.category === cat && e.entryId !== id; })) return { ok:false, error:'Daily allowance is already entered for ' + date }; }
-    if (c.kind === 'KM') { if (!(qty > 0)) return { ok:false, error:'Enter the kilometres' }; if (!(pol.rules.km && pol.rules.km[veh] !== undefined)) return { ok:false, error:'Choose the vehicle' }; }
-    if ((c.kind === 'ACTUAL' || c.kind === 'OTHER') && !(amt > 0)) return { ok:false, error:'Enter the amount' };
-    if (bill && mine.some(function(e){ return e.entryId !== id && e.billNo && e.billNo.toLowerCase() === bill.toLowerCase(); })) return { ok:false, error:'Bill number ' + bill + ' is already entered' };
-    var line = 0, cur = null;
-    if (id) { cur = mine.filter(function(e){ return e.entryId === id; })[0]; if (!cur) return { ok:false, error:'This is not one of your entries' }; if (cur.month !== month) return { ok:false, error:'Delete this entry and add it again to change the month' }; line = cur.line; }
-    else { id = hrPayNextId_(ss, 'Exp_Entries', 'EX'); }
-    var e = { entryId:id, empId:s.empId, date:date, category:cat, city:city, qty:c.kind === 'KM' ? qty : 0, vehicle:c.kind === 'KM' ? veh : '', claimed:(c.kind === 'ACTUAL' || c.kind === 'OTHER') ? ExpCore.r2(amt) : 0, allowed:0, basis:'', billNo:bill, billLink:link, remarks:rem, month:month, claimId:cur ? cur.claimId : '', status:'ACTIVE' };
-    if (line) hrExpPutEntry_(ss, line, e); else hrAppend_(ss, 'Exp_Entries', [e.entryId, e.empId, e.date, e.category, e.city, e.qty, e.vehicle, e.claimed, e.allowed, e.basis, e.billNo, e.billLink, e.remarks, e.month, e.claimId, e.status, new Date()]);
+    var ss = s.ss; hrExpEnsure_(ss, true); var ctx = hrExpCtx_(ss, s.empId); if (ctx.error) return { ok:false, error:ctx.error };
+    var r = hrExpLineCheck_(ctx, b); if (r.error) return { ok:false, error:r.error };
+    hrExpStoreEntry_(ss, r.e);
+    var rc = hrExpRecalc_(ss, s.empId, r.e.month); if (!rc.ok) return rc;
+    var me = (rc.entries || []).filter(function(x){ return x.entryId === r.e.entryId; })[0] || r.e;
+    return { ok:true, entryId:r.e.entryId, claimed:me.claimed, allowed:me.allowed, basis:me.basis, flags:me.flags || [], message:'Saved' + (me.allowed < me.claimed ? ' - ' + me.allowed + ' of ' + me.claimed + ' is allowed (' + me.basis + ')' : '') };
+  }); });
+}
+// several expenses of one day in one go - all are checked first, nothing is saved if one line is wrong
+function selfExpDaySave(b){
+  return hrSelfRun_(b, function(s){ return lockedRun_(function(){
+    var ss = s.ss; hrExpEnsure_(ss, true); var lines = b.lines;
+    if (!Array.isArray(lines) || !lines.length) return { ok:false, error:'Add at least one expense' };
+    if (lines.length > 12) return { ok:false, error:'Add at most 12 expenses at a time' };
+    var ctx = hrExpCtx_(ss, s.empId); if (ctx.error) return { ok:false, error:ctx.error };
+    var checked = [];
+    for (var i = 0; i < lines.length; i++) {
+      var ln = Object.assign({}, lines[i], { date:lines[i].date || b.date, entryId:'' }), r = hrExpLineCheck_(ctx, ln);
+      if (r.error) return { ok:false, error:'Expense ' + (i + 1) + ': ' + r.error };
+      r.e.entryId = 'NEW' + i; ctx.mine.push(r.e); checked.push(r.e);   // later lines are checked against earlier ones
+    }
+    var month = checked[0].month, ids = [];
+    checked.forEach(function(e){ e.entryId = ''; hrExpStoreEntry_(ss, e); ids.push(e.entryId); });
     var rc = hrExpRecalc_(ss, s.empId, month); if (!rc.ok) return rc;
-    var me = (rc.entries || []).filter(function(x){ return x.entryId === id; })[0] || e;
-    return { ok:true, entryId:id, claimed:me.claimed, allowed:me.allowed, basis:me.basis, flags:me.flags || [], message:'Saved' + (me.allowed < me.claimed ? ' - ' + me.allowed + ' of ' + me.claimed + ' is allowed (' + me.basis + ')' : '') };
+    var out = (rc.entries || []).filter(function(x){ return ids.indexOf(x.entryId) >= 0; }), cut = out.filter(function(x){ return x.allowed < x.claimed; }).length;
+    return { ok:true, saved:out.length, message:'Saved ' + out.length + ' expense' + (out.length === 1 ? '' : 's') + (cut ? ' - ' + cut + ' above the allowed limit' : '') };
   }); });
 }
 function selfExpEntryDelete(b){
@@ -336,6 +386,7 @@ function selfExpEntryDelete(b){
     var ss = s.ss; hrExpEnsure_(ss, true);
     var e = hrExpEntries_(ss).filter(function(x){ return x.entryId === String(b.entryId || '') && x.empId === s.empId; })[0]; if (!e) return { ok:false, error:'This is not one of your entries' };
     var chk = hrExpOpenCheck_(ss, s.empId, e.month); if (chk) return { ok:false, error:chk };
+    if (!hrExpIsOpen_(e, hrExpClaimsById_(ss))) return { ok:false, error:'This entry is already part of claim ' + e.claimId + ' and cannot be removed' };
     ss.getSheetByName('Exp_Entries').getRange(e.line, 16).setValue('VOID');
     hrExpRecalc_(ss, s.empId, e.month); return { ok:true, message:'Entry removed' };
   }); });
@@ -346,9 +397,10 @@ function selfExpSubmit(b){
     if (!ExpCore.validMonth(month)) return { ok:false, error:'Choose the month' };
     var chk = hrExpOpenCheck_(ss, s.empId, month); if (chk) return { ok:false, error:chk };
     var emp = hrExpEmp_(ss, s.empId), pol = ExpCore.pickPolicy(hrExpPolicies_(ss), emp); if (!pol) return { ok:false, error:'No expense policy applies to you - please ask HR' };
-    var claims = hrExpClaims_(ss), claim = claims.filter(function(c){ return c.empId === s.empId && c.month === month; })[0];
+    // a returned claim is corrected and sent again; otherwise everything not yet sent becomes a new claim (a month can have several claims)
+    var claim = hrExpClaims_(ss).filter(function(c){ return c.empId === s.empId && c.month === month && ['DRAFT', 'RETURNED'].indexOf(c.status) >= 0; })[0];
     var cats = hrExpCats_(ss), set = hrExpSettings_(ss), mine = hrExpEntries_(ss).filter(function(e){ return e.empId === s.empId && e.month === month; });
-    // fixed monthly allowances of the policy become entries (once)
+    // fixed monthly allowances of the policy become entries (once for the month, whatever claim they are in)
     var mb = hrExpMonthBounds_(ss, month), fdate = mb.to <= mb.today ? mb.to : mb.today;
     Object.keys(pol.rules.fixed || {}).forEach(function(code){
       var cc = cats[code]; if (!cc || cc.kind !== 'FIXED' || !cc.active || !(Number(pol.rules.fixed[code]) > 0)) return;
@@ -356,13 +408,15 @@ function selfExpSubmit(b){
       var id = hrPayNextId_(ss, 'Exp_Entries', 'EX'); hrAppend_(ss, 'Exp_Entries', [id, s.empId, fdate, code, '', 0, '', 0, 0, '', '', '', 'Added automatically', month, '', 'ACTIVE', new Date()]);
     });
     var rc = hrExpRecalc_(ss, s.empId, month); if (!rc.ok) return rc;
-    var ents = rc.entries.map(function(e){ e.kind = (cats[e.category] || {}).kind || 'OTHER'; return e; });
-    if (!ents.length) return { ok:false, error:'There are no entries to claim for ' + month };
+    var ents = rc.open.map(function(e){ e.kind = (cats[e.category] || {}).kind || 'OTHER'; return e; });
+    if (!ents.length) return { ok:false, error:'There are no new entries to claim for ' + month };
     var miss = ExpCore.billErrors(ents, cats, set.billAbove); if (miss.length) return { ok:false, error:'Bill number or photo needed for: ' + miss.slice(0, 5).join('; ') + (miss.length > 5 ? ' and ' + (miss.length - 5) + ' more' : '') };
     if (ents.some(function(e){ return (e.flags || []).indexOf('NO_RATE') >= 0; })) return { ok:false, error:'Some entries have no rate in your policy - please ask HR to add the rate' };
     var id2 = claim ? claim.claimId : hrPayNextId_(ss, 'Exp_Claims', 'CL'), t = hrExpClaimTotals_(ents), now = hrExpNow_();
     if (!claim) claim = { claimId:id2, empId:s.empId, month:month, status:'DRAFT', claimed:0, allowed:0, approved:0, advanceAdj:0, net:0, channel:'', submittedAt:'', mgrBy:'', mgrAt:'', mgrNote:'', verBy:'', verAt:'', verNote:'', paidBy:'', paidAt:'', payRef:'', payMode:'', payDate:'', paidAmount:0, policy:'', line:0 };
-    ents.forEach(function(e){ e.claimId = id2; hrExpPutEntry_(ss, e.line, e); });
+    var all = hrExpEntries_(ss).filter(function(e){ return e.empId === s.empId && e.month === month && (e.claimId === id2 || ents.some(function(x){ return x.entryId === e.entryId; })); });
+    all.forEach(function(e){ if (e.claimId !== id2) { e.claimId = id2; hrExpPutEntry_(ss, e.line, e); } });
+    t = hrExpClaimTotals_(all);
     claim.status = 'SUBMITTED'; claim.claimed = t.claimed; claim.allowed = t.allowed; claim.approved = 0; claim.submittedAt = now; claim.policy = pol.policyId; claim.mgrBy = ''; claim.mgrAt = ''; claim.mgrNote = '';
     hrExpPutClaim_(ss, claim); hrAudit_(ss, 'EXP_SUBMIT', s.name + ' (' + s.empId + ')', id2, null, { month:month, claimed:t.claimed, allowed:t.allowed });
     return { ok:true, claimId:id2, claimed:t.claimed, allowed:t.allowed, message:'Claim ' + id2 + ' sent for approval' };

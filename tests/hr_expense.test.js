@@ -79,17 +79,36 @@ T('employee enters expenses: DA once a day, km by vehicle, bill rules, duplicate
  const late=setup();ok(late.X.hrExpConfig(AD));ok(late.X.hrExpSetting(Object.assign({},AD,{key:'EXP_DEADLINE_DAYS',value:'2'})));bad(ent(late,{date:'2026-03-05',category:'DA',city:'Ahmedabad'}),/late|deadline|closed/i);});
 T('submit: fixed allowance added once, bills checked, one claim per month, withdraw and resubmit',()=>{
  const e=setup();withMgr(e);ok(e.X.hrExpConfig(AD));rules(e,{da:{A:500,B:400,C:300},km:{BIKE:4},limits:{HOTEL:{A:3000,B:2000,C:1000}},fixed:{CONV:2000},maxKmDay:200});
- {const z=setup();ok(z.X.hrExpConfig(AD));rules(z,{da:{C:300},fixed:{}});bad(z.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})),/no entries/);}
+ {const z=setup();ok(z.X.hrExpConfig(AD));rules(z,{da:{C:300},fixed:{}});bad(z.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})),/no new entries/);}
  ok(ent(e,{date:'2026-03-05',category:'DA',city:'Ahmedabad'}));ok(ent(e,{date:'2026-03-06',category:'HOTEL',city:'Surat',amount:1500}));
  bad(e.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})),/Bill/);
  const hot=month(e).entries.filter(x=>x.category==='HOTEL')[0];ok(ent(e,{entryId:hot.entryId,date:'2026-03-06',category:'HOTEL',city:'Surat',amount:1500,billNo:'H-77'}));
  const s=ok(e.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})));near(s.allowed,400+1000+2000);
- assert.strictEqual(month(e).entries.filter(x=>x.category==='CONV').length,1);assert.strictEqual(month(e).claim.status,'SUBMITTED');
- bad(ent(e,{date:'2026-03-08',category:'DA',city:'Ahmedabad'}),/submitted|locked|sent/i);
- ok(e.X.selfExpWithdraw(Object.assign({},S1,{claimId:month(e).claim.claimId})));ok(ent(e,{date:'2026-03-08',category:'DA',city:'Ahmedabad'}));
- ok(e.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})));assert.strictEqual(month(e).entries.filter(x=>x.category==='CONV').length,1,'fixed allowance is not added twice');
- const H=e.books[e.props.HR_SHEET_ID];assert.strictEqual(H.sheets['Exp_Claims'].d.length,2,'still one claim');});
-
+ assert.strictEqual(month(e).entries.filter(x=>x.category==='CONV').length,1);assert.strictEqual(month(e).claims[0].status,'SUBMITTED');assert.strictEqual(month(e).claim,null,'nothing is open');assert.strictEqual(month(e).pendingCount,0);
+ // forgot an expense: a second claim for the same month is possible
+ const daId=month(e).entries.filter(x=>x.date==='2026-03-05')[0].entryId;
+ bad(e.X.selfExpEntryDelete(Object.assign({},S1,{entryId:daId})),/already part of claim/);bad(ent(e,{entryId:daId,date:'2026-03-05',category:'DA',city:'Surat'}),/already part of claim/);
+ bad(ent(e,{date:'2026-03-05',category:'DA',city:'Ahmedabad'}),/already entered.*CL0001/,'duplicate of an already sent expense');
+ ok(ent(e,{date:'2026-03-09',category:'DA',city:'Ahmedabad'}));assert.strictEqual(month(e).pendingCount,1);near(month(e).pendingTotals.allowed,400);
+ const s2=ok(e.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})));assert.notStrictEqual(s2.claimId,s.claimId);near(s2.allowed,400,0.011,'second claim holds only the new entry');
+ assert.strictEqual(month(e).entries.filter(x=>x.category==='CONV').length,1,'fixed allowance is not added twice');assert.strictEqual(month(e).claims.length,2);
+ bad(e.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})),/no new entries/);
+ // withdraw the second claim, change it, send again: same claim id
+ ok(e.X.selfExpWithdraw(Object.assign({},S1,{claimId:s2.claimId})));assert.strictEqual(month(e).claim.claimId,s2.claimId);
+ ok(ent(e,{date:'2026-03-10',category:'DA',city:'Ahmedabad'}));const s3=ok(e.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})));assert.strictEqual(s3.claimId,s2.claimId);near(s3.allowed,800);
+ const H=e.books[e.props.HR_SHEET_ID];assert.strictEqual(H.sheets['Exp_Claims'].d.length,3,'two claims');});
+T('several expenses of one day in one save; nothing saved when one line is wrong; duplicates inside the batch and against saved ones are refused',()=>{
+ const e=setup();withMgr(e);ok(e.X.hrExpConfig(AD));rules(e,{da:{A:500,B:400,C:300},km:{BIKE:4},limits:{HOTEL:{A:3000,B:2000,C:1000},FOOD:600},fixed:{},maxKmDay:200});
+ const day=x=>e.X.selfExpDaySave(Object.assign({},S1,{date:'2026-03-05'},x));
+ const ok1=ok(day({lines:[{category:'DA',city:'Ahmedabad'},{category:'TA_KM',vehicle:'BIKE',qty:25},{category:'FOOD',amount:250,billNo:'F-1'},{category:'FOOD',amount:180,billNo:'F-2'}]}));assert.strictEqual(ok1.saved,4);
+ const m=month(e);assert.strictEqual(m.entries.length,4);near(m.totals.allowed,400+100+250+180);
+ bad(day({lines:[{category:'HOTEL',city:'Surat',amount:900,billNo:'H-1'},{category:'DA',city:'Surat'}]}),/Expense 2: Daily allowance is already entered/);assert.strictEqual(month(e).entries.length,4,'nothing saved');
+ bad(day({lines:[{category:'HOTEL',city:'Surat',amount:900,billNo:'H-1'},{category:'HOTEL',city:'Surat',amount:900,billNo:'H-1'}]}),/Expense 2/);assert.strictEqual(month(e).entries.length,4);
+ bad(day({lines:[{category:'FOOD',amount:250,billNo:'F-1'}]}),/Bill number F-1 is already entered|already entered/);
+ ok(day({lines:[{category:'FOOD',amount:250,billNo:'F-9'}]}));assert.strictEqual(month(e).entries.length,5,'a different bill of the same amount is a different expense');
+ bad(day({lines:[{category:'OTHER',amount:60},{category:'OTHER',amount:60}]}),/Expense 2: This expense is already entered/,'two identical lines in one save');
+ bad(e.X.selfExpDaySave(Object.assign({},S1,{date:'2026-03-05',lines:[]})),/at least one/);
+});
 // a submitted claim for SMABD1, March 2026: DA 400 + hotel(class C) 1000 + fixed 2000 = 3400
 function submitted(e,extra){withMgr(e);ok(e.X.hrExpConfig(AD));rules(e,{da:{A:500,B:400,C:300},km:{BIKE:4},limits:{HOTEL:{A:3000,B:2000,C:1000}},fixed:{CONV:2000},maxKmDay:200});
  ok(ent(e,{date:'2026-03-05',category:'DA',city:'Ahmedabad'}));ok(ent(e,{date:'2026-03-06',category:'HOTEL',city:'Surat',amount:1500,billNo:'H-1'}));
@@ -110,7 +129,7 @@ T('manager sees only his team, approves with a cut and a reason; returns and rej
 T('manager returns a claim: employee corrects and resubmits; rejected claim stays rejected',()=>{
  const e=setup();const c=submitted(e);ok(mgr(e,c.claimId,'return','Add the food bill'));assert.strictEqual(month(e).claim.status,'RETURNED');
  ok(ent(e,{date:'2026-03-07',category:'DA',city:'Ahmedabad'}));const s=ok(e.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})));assert.strictEqual(s.claimId,c.claimId,'same claim reused');
- ok(mgr(e,c.claimId,'reject','Not a business trip'));assert.strictEqual(month(e).claim.status,'REJECTED');bad(e.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})),/rejected|cannot|not/i);});
+ ok(mgr(e,c.claimId,'reject','Not a business trip'));assert.strictEqual(month(e).claims[0].status,'REJECTED');assert.strictEqual(month(e).claim,null);bad(e.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'})),/no new entries/);ok(ent(e,{date:'2026-03-12',category:'DA',city:'Ahmedabad'}));assert.notStrictEqual(ok(e.X.selfExpSubmit(Object.assign({},S1,{month:'2026-03'}))).claimId,c.claimId,'a rejected claim stays rejected; new expenses go to a new claim');});
 T('Accounts verifies and pays separately: needs the manager step first, no self-approval, mode/date/reference, duplicate reference refused, overpay impossible',()=>{
  const e=setup();const c=submitted(e);
  bad(act(e,'verify',{claimId:c.claimId,channel:'SEPARATE'}),/Cannot|not possible/i);

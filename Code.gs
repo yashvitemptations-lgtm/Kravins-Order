@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.27-dev16';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.28-dev17';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -163,6 +163,7 @@ function doPost(e) {
     else if (b.action === 'selfPayslip')                          r = selfPayslip(b);
     else if (b.action === 'selfExpMonth')                   r = selfExpMonth(b);
     else if (b.action === 'selfExpEntrySave')               r = selfExpEntrySave(b);
+    else if (b.action === 'selfExpDaySave')                 r = selfExpDaySave(b);
     else if (b.action === 'selfExpEntryDelete')             r = selfExpEntryDelete(b);
     else if (b.action === 'selfExpSubmit')                  r = selfExpSubmit(b);
     else if (b.action === 'selfExpWithdraw')                r = selfExpWithdraw(b);
