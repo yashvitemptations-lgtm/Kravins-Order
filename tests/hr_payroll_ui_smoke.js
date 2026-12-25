@@ -16,7 +16,7 @@ const AD={pin:'0000'};const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r
  ok(e.X.hrPaySetting(Object.assign({},AD,{key:'COMPANY_NAME',value:'Kravins Foods'})));
  const br=await chromium.launch();const ctx=await br.newContext({viewport:{width:1200,height:1000},acceptDownloads:true});const pg=PG=await ctx.newPage();
  const errs=[];pg.on('pageerror',x=>errs.push(String(x)));pg.on('console',m=>{if(m.type()==='error'&&!/ERR_|Failed to load|fonts|net::/.test(m.text()))errs.push(m.text());});
- await ctx.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.29-dev18'})});
+ await ctx.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.30-dev19'})});
    const b=JSON.parse(r.request().postData());const fn=e.X[b.action];const out=fn?fn(b):{ok:false,error:'no such action '+b.action};
    r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify(out)});});
  const DEV=path.resolve(__dirname,'../../kravins-order-dev/');

@@ -235,4 +235,23 @@ T('cycle: payroll period, working days, salary due date and attendance follow th
  e2.X.hrPayCalculate(Object.assign({},AD,{month:'2026-03'}));
  const slip=(()=>{ok(e2.X.hrPayWorkflow(Object.assign({},AD,{month:'2026-03',act:'verify',override:'test'})));return 1;})();});
 
+
+// ───── Accounts: due list and batch payment ─────
+T('accounts: due list by pay date with overdue flag, bank details only with permission, batch pay with one reference, export',()=>{
+ const e=setup();withMgr(e);ok(e.X.hrExpConfig(AD));rules(e,{da:{A:500,B:400,C:300},km:{BIKE:4},limits:{},fixed:{},maxKmDay:200});
+ ok(e.X.hrExpSetting(Object.assign({},AD,{key:'EXP_PAY_DAY',value:'3'})));
+ const mk=(S,d)=>{ok(e.X.selfExpEntrySave(Object.assign({},S,{date:d,category:'DA',city:'Ahmedabad'})));return ok(e.X.selfExpSubmit(Object.assign({},S,{month:'2026-03'}))).claimId;};
+ const c1=mk(S1,'2026-03-05'),c2=mk({empId:'SMABD2',pin:'7'},'2026-03-06');
+ bad(e.X.hrExpPayBatch(Object.assign({},AD,{claimIds:[c1],mode:'UPI',payDate:'2026-04-05',ref:'B1'})),/not approved for payment/);
+ [c1,c2].forEach(c=>{ok(e.X.hrExpAct(Object.assign({},AD,{act:'mgrApprove',claimId:c})));ok(e.X.hrExpAct(Object.assign({},AD,{act:'verify',claimId:c,channel:'SEPARATE'})));});
+ const d=ok(e.X.hrExpDue(AD));assert.strictEqual(d.rows.length,2);assert.strictEqual(d.rows[0].payDue,'2026-04-03');assert.strictEqual(d.overdue,2);near(d.total,800);
+ assert.strictEqual(d.rows.filter(r=>r.empId==='SMABD1')[0].accountLast4,'7890');assert.ok(!JSON.stringify(d).includes('001234567890'),'full account number is not in the list');assert.strictEqual(d.rows.filter(r=>r.empId==='SMABD2')[0].noBank,true,'no bank details recorded');
+ assert.strictEqual(ok(e.X.hrExpDue(Object.assign({},AD,{upto:'2026-04-02'}))).rows.length,0,'nothing due by 2 April');
+ const x=ok(e.X.hrExpDueExport(AD));assert.strictEqual(x.header.length,11);assert.ok(JSON.stringify(x.rows).includes('001234567890'));near(x.total,800);
+ bad(e.X.hrExpPayBatch(Object.assign({},AD,{claimIds:[c1,c1],mode:'UPI',payDate:'2026-04-05',ref:'B1'})),/twice/);bad(e.X.hrExpPayBatch(Object.assign({},AD,{claimIds:[],mode:'UPI',payDate:'2026-04-05',ref:'B1'})),/Tick/);
+ bad(e.X.hrExpPayBatch(Object.assign({},AD,{claimIds:[c1,c2],mode:'UPI',payDate:'2026-04-05',ref:''})),/reference/i);assert.strictEqual(ok(e.X.hrExpDue(AD)).rows.length,2,'a refused batch pays nothing');
+ const r=ok(e.X.hrExpPayBatch(Object.assign({},AD,{claimIds:[c1,c2],mode:'UPI',payDate:'2026-04-05',ref:'UTR-BATCH-1'})));assert.strictEqual(r.count,2);
+ assert.strictEqual(ok(e.X.hrExpDue(AD)).rows.length,0);const cl=ok(e.X.hrExpClaims(Object.assign({},AD,{month:'2026-03'}))).claims;assert.ok(cl.every(c=>c.status==='PAID'&&c.payRef==='UTR-BATCH-1'));
+ bad(e.X.hrExpPayBatch(Object.assign({},AD,{claimIds:[c1],mode:'UPI',payDate:'2026-04-05',ref:'UTR-BATCH-2'})),/not approved for payment/,'cannot pay twice');});
+
 console.log('\n'+n+' tests passed');

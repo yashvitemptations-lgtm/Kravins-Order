@@ -558,6 +558,54 @@ function hrExpAdvances(b){
   var g = hrExpGate_(b, 'exp.view'); if (g.fail) return g.fail; var ss = g.ss, emps = hrAttEmps_(ss), emp = String(b.empId || '').trim();
   return { ok:true, advances:hrExpAdvances_(ss).filter(function(x){ return !emp || x.empId === emp; }).map(function(x){ delete x.line; x.name = (emps.map[x.empId] || {}).name || x.empId; x.open = ExpCore.r2(x.status === 'CANCELLED' ? 0 : x.amount - x.adjusted); return x; }) };
 }
+/* ───────── Accounts: what is due to be paid ───────── */
+// approved claims waiting to be paid separately, earliest pay date first (bank details only for roles that may see them)
+function hrExpDueRows_(ss, canBank, upto){
+  var emps = hrAttEmps_(ss), cfg = hrCycleCfg_(ss), today = hrToday_(), rows = [];
+  hrExpClaims_(ss).filter(function(c){ return c.status === 'VERIFIED' && c.channel !== 'PAYROLL'; }).forEach(function(c){
+    var due = hrExpDue_(cfg, c.month, c.empId); if (upto && due && due > upto) return;
+    var e = emps.map[c.empId] || {}, r = { claimId:c.claimId, empId:c.empId, name:e.name || c.empId, month:c.month, net:c.net, payDue:due, overdue:!!(due && due < today), verifiedAt:c.verAt };
+    if (canBank) { var er = hrFindRow_(ss, 'HR_Employees', 0, c.empId), o = er ? hrEmpOut_(er.row, true) : {}, ac = String(o.accountNo || ''); r.bankName = o.bankName || ''; r.accountNo = ac; r.accountLast4 = ac ? ac.slice(-4) : ''; r.ifsc = o.ifsc || ''; r.accountHolder = o.accountHolder || ''; r.noBank = !ac || !o.ifsc; }
+    rows.push(r);
+  });
+  return rows.sort(function(a, c){ return (a.payDue || '9999') < (c.payDue || '9999') ? -1 : (a.payDue || '9999') > (c.payDue || '9999') ? 1 : (a.claimId < c.claimId ? -1 : 1); });
+}
+function hrExpDue(b){
+  var g = hrExpGate_(b, 'exp.view'); if (g.fail) return g.fail; var ss = g.ss, canBank = HrCore.can(g.a.perms, 'bank.view'), upto = String(b.upto || '');
+  if (upto && !AttCore.validDate(upto)) return { ok:false, error:'Date must look like 2026-12-31' };
+  var rows = hrExpDueRows_(ss, canBank, upto).map(function(r){ delete r.accountNo; return r; }), all = hrExpClaims_(ss), sum = function(l){ return ExpCore.r2(l.reduce(function(t, x){ return t + x.net; }, 0)); };
+  var waitMgr = all.filter(function(c){ return c.status === 'SUBMITTED'; }), waitAcc = all.filter(function(c){ return c.status === 'MGR_APPROVED'; }), withSal = all.filter(function(c){ return c.status === 'VERIFIED' && c.channel === 'PAYROLL'; });
+  return { ok:true, today:hrToday_(), canBank:canBank, rows:rows, total:sum(rows), overdue:rows.filter(function(r){ return r.overdue; }).length,
+    waiting:{ manager:waitMgr.length, accounts:waitAcc.length, accountsAmount:ExpCore.r2(waitAcc.reduce(function(t, x){ return t + x.approved; }, 0)), withSalary:withSal.length } };
+}
+// pay several claims in one go with the same mode, date and bank reference (a bank batch has one UTR)
+function hrExpPayBatch(b){
+  return lockedRun_(function(){
+    var g = hrExpGate_(b, 'exp.verify', false, true); if (g.fail) return g.fail; var ss = g.ss, a = g.a, ids = (b.claimIds || []).map(String);
+    if (!ids.length) return { ok:false, error:'Tick the claims to pay' }; if (ids.length > 100) return { ok:false, error:'Pay at most 100 claims at a time' };
+    if (ids.filter(function(x, i){ return ids.indexOf(x) !== i; }).length) return { ok:false, error:'A claim is ticked twice' };
+    var all = hrExpClaims_(ss), picked = [];
+    for (var i = 0; i < ids.length; i++) {
+      var c = all.filter(function(x){ return x.claimId === ids[i]; })[0]; if (!c) return { ok:false, error:'Claim ' + ids[i] + ' not found' };
+      if (c.status !== 'VERIFIED') return { ok:false, error:'Claim ' + c.claimId + ' is ' + c.status + ', not approved for payment - nothing was paid' };
+      if (c.channel === 'PAYROLL') return { ok:false, error:'Claim ' + c.claimId + ' is set to be paid with salary - nothing was paid' };
+      picked.push(c);
+    }
+    var done = [];
+    try { picked.forEach(function(c){ var r = hrExpTransition_(ss, c, 'pay', { actor:a.actor, empId:a.empId || '', isAdmin:a.isAdmin }, { payDate:b.payDate, mode:b.mode, ref:b.ref, note:b.note }); if (!r.ok) throw new Error(r.error); done.push(c.claimId); }); }
+    catch (e) { return { ok:false, error:String(e.message || e) + (done.length ? ' (already paid before this: ' + done.join(', ') + ')' : ' - nothing was paid') }; }
+    return { ok:true, count:done.length, claimIds:done, message:done.length + ' claim' + (done.length === 1 ? '' : 's') + ' marked paid' };
+  });
+}
+// rows for the bank/Excel sheet (full account numbers, only for roles that may see bank details and may pay)
+function hrExpDueExport(b){
+  var g = hrExpGate_(b, 'exp.verify'); if (g.fail) return g.fail; var ss = g.ss, canBank = HrCore.can(g.a.perms, 'bank.view'), upto = String(b.upto || '');
+  var rows = hrExpDueRows_(ss, canBank, upto), head = ['Claim', 'Employee ID', 'Name', 'Claim month', 'Net amount', 'Pay by', 'Overdue'].concat(canBank ? ['Account holder', 'Bank', 'Account number', 'IFSC'] : []);
+  var data = rows.map(function(r){ return [r.claimId, r.empId, r.name, r.month, r.net, r.payDue, r.overdue ? 'Yes' : ''].concat(canBank ? [r.accountHolder, r.bankName, r.accountNo, r.ifsc] : []); });
+  hrAudit_(ss, 'EXP_DUE_EXPORT', g.a.actor, String(rows.length), null, { upto:upto });
+  return { ok:true, header:head, rows:data, total:ExpCore.r2(rows.reduce(function(t, x){ return t + x.net; }, 0)) };
+}
+
 // payroll calls this once a person's salary is fully paid: the reimbursement claims inside it become PAID (no lock - the caller holds it)
 function expPayrollMarkPaid_(ss, items, payDate, ref, actor){
   var claims = hrExpClaims_(ss), plan = [];

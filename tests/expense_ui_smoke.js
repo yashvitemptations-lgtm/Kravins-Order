@@ -14,7 +14,7 @@ const AD={pin:'0000'};const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r
  const br=await chromium.launch();const ctx=await br.newContext({viewport:{width:430,height:1100}});const pg=await ctx.newPage();
  const errs=[];pg.on('pageerror',x=>errs.push(String(x)));pg.on('console',m=>{if(m.type()==='error'&&!/ERR_|Failed to load|fonts|net::/.test(m.text()))errs.push(m.text());});
  pg.on('dialog',d=>{errs.push('unexpected dialog: '+d.message());d.dismiss();});
- await ctx.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.29-dev18'})});
+ await ctx.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.30-dev19'})});
    const b=JSON.parse(r.request().postData());let out;
    if(b.action==='mgrLogin')out=e.X.mgrLogin(b.entityId,b.pin);else if(b.action==='mgrExpList')out=e.X.mgrExpList(b.entityId,b.pin,b.month);else if(b.action==='mgrExpDecide')out=e.X.mgrExpDecide(b.entityId,b.pin,b.claimId,b.decision,b.note,b.cuts);
    else if(b.action==='mgrDashboard')out={ok:true,asOf:new Date().toISOString(),summary:{sales:0,orders:0,salesmen:1,newRetailers:0,newDistributors:0,target:0,achievement:null},incentives:[],team:[],products:[],distributors:[],note:''};
@@ -54,7 +54,12 @@ const AD={pin:'0000'};const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r
  assert.ok((await hp.innerText('#tabs')).includes('Expenses'),'Expenses tab present');
  await hp.click('#tabs .tab:has-text("Expenses")');await hp.waitForSelector('#ex_month');await hp.fill('#ex_month','2026-03');await hp.click('button:has-text("Show")');await hp.waitForSelector('button:has-text("Open")');
  await hp.click('tr:has-text("CL0001") button:has-text("Open")');await hp.waitForSelector('#ex_chan');t=await hp.innerText('#exDet');assert.ok(t.includes('Vikas')&&/Adjust open advance/.test(t),t.slice(0,400));
- STEP='verify and pay';await hp.click('button:has-text("Verify bills")');await hp.waitForSelector('#ex_ref');await hp.fill('#ex_ref','UTR-1');await hp.click('button:has-text("Record payment")');await hp.waitForFunction(()=>/PAID/.test(document.getElementById('exDet').innerText));
+ STEP='verify and pay';await hp.click('button:has-text("Verify bills")');await hp.waitForSelector('#ex_ref');
+ STEP='to pay tab: batch payment';await hp.click('button:has-text("To pay")');await hp.waitForSelector('.du_pick');let dt=await hp.innerText('#exBody');assert.ok(dt.includes('CL0001')&&dt.includes('Waiting before payment')&&/Pay by/.test(dt),dt.slice(0,400));
+ await hp.click('button:has-text("Tick all")');await hp.waitForFunction(()=>/ticked/.test(document.getElementById('du_sum').textContent));await hp.click('button:has-text("Mark ticked as paid")');await hp.waitForSelector('#du_ref');
+ await hp.click('button:has-text("Yes, mark paid")');await hp.waitForFunction(()=>/reference/i.test(document.getElementById('msg')?document.getElementById('msg').textContent:''),null,{timeout:8000}).catch(()=>{});
+ await hp.fill('#du_ref','UTR-BATCH');await hp.click('button:has-text("Yes, mark paid")');await hp.waitForFunction(()=>/Nothing is waiting/.test(document.getElementById('exBody').innerText));
+ await hp.click('button:has-text("Claims")');await hp.waitForSelector('button:has-text("Open")');await hp.click('tr:has-text("CL0001") button:has-text("Open")');await hp.waitForFunction(()=>/PAID/.test(document.getElementById('exDet').innerText));
  await hp.screenshot({path:SHOTS+'/x3-hr.png',fullPage:true});
  STEP='rules tab';await hp.click('button:has-text("Rates & rules")');await hp.waitForSelector('button:has-text("New policy")');await hp.click('button:has-text("New policy")');await hp.waitForSelector('#pl_rules');
  await hp.fill('#pl_name','Seniors');await hp.fill('#pl_des','Manager');await hp.fill('#pl_rules','DA A=900 B=700 C=500\nKM CAR=10\nLIMIT FOOD 800\nFIXED CONV=3000\nMAXKM 250');await hp.click('button:has-text("Save policy")');await hp.waitForFunction(()=>/Seniors/.test(document.body.innerText));
