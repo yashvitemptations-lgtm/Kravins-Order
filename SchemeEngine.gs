@@ -478,12 +478,13 @@ function submitOrderV2(order){
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(25000)) return { ok: false, retry: true, reason: 'Busy - retry with the same order number' };
   try {
-    var ss = SpreadsheetApp.openById(SHEET_ID), oid = String(order.oid || '');
+    var T0 = Date.now(), TM = {}, ss = SpreadsheetApp.openById(SHEET_ID), oid = String(order.oid || '');
     if (!oid) return { ok: false, error: 'Missing order number' };
     // 1) idempotency: order already committed?
     var orders = tabRows_(ss, TAB_ORDERS, 8);
     if (orders.some(function(r){ return String(r[0]) === oid; }))
       return { ok: true, duplicate: true, oid: oid, message: 'Order already received - nothing changed' };
+    TM.readOrders = Date.now() - T0;
     // 2) clean any half-finished earlier attempt of this same order
     var budSh = ss.getSheetByName(TAB_BUDGET_LEDGER), bud = budgetRowsMapped_(ss);
     var released_ = false;
@@ -493,7 +494,9 @@ function submitOrderV2(order){
     if (released_) bud = budgetRowsMapped_(ss);
     deleteRowsByOid_(ss, TAB_ORDER_SCHEME, oid); deleteRowsByOid_(ss, TAB_BENEFIT_LEDGER, oid);
     // 3) server-side truth: prices come from the product master, not the phone
+    TM.cleanup = Date.now() - T0;
     var c = loadSchemeContext_(), items = [];
+    TM.context = Date.now() - T0;
     for (var i = 0; i < (order.items || []).length; i++) {
       var it = order.items[i], p = c.products[it.code];
       if (!p) return { ok: false, error: 'Unknown product code: ' + it.code };
@@ -510,6 +513,7 @@ function submitOrderV2(order){
     var ev = evaluateSchemes(eo, c);
     var diffs = compareProvisional(order.provisional, ev);
     addRewardNames_(ev, c.products);
+    TM.evaluate = Date.now() - T0;
     var reserved = [];
     try {
       // 4) reserve budget (inside the same lock => no other order can sneak in)
@@ -526,14 +530,16 @@ function submitOrderV2(order){
       var saved = saveOrderFast_({ oid: oid, smId: order.smId, smName: order.smName, bid: order.bid, bname: order.bname, bphone: order.bphone,
         baddress: order.baddress, items: items, notes: order.notes, photoUrl: order.photoUrl, distributor: order.distributor });
       if (!saved || !saved.ok) throw new Error('ORDER_SAVE_FAILED');
+      TM.write = Date.now() - T0;
       SpreadsheetApp.flush();
+      TM.flush = Date.now() - T0;
     } catch (e) {
       // compensate: give back budget, remove snapshot/ledger rows, so a retry starts clean
       reserved.forEach(function(r){ var d = budgetDecide(budgetRowsMapped_(ss), { requestId: r.requestId, scheme: r.scheme, type: 'RELEASE' }); if (d.action === 'APPEND') appendBudget_(budSh, d.row); });
       deleteRowsByOid_(ss, TAB_ORDER_SCHEME, oid); deleteRowsByOid_(ss, TAB_BENEFIT_LEDGER, oid);
       return { ok: false, error: String(e.message || e), retry: String(e.message||e).indexOf('BUDGET') !== 0 };
     }
-    return { ok: true, duplicate: false, oid: oid, confirmed: true, schemes: ev, differences: diffs,
+    return { ok: true, duplicate: false, oid: oid, confirmed: true, schemes: ev, differences: diffs, timingMs: TM,
              message: diffs.length ? 'Scheme result changed after server confirmation' : 'Order saved and schemes confirmed' };
   } finally { lock.releaseLock(); }
 }

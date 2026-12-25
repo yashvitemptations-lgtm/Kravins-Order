@@ -14,7 +14,7 @@ const AD={pin:'0000'};const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r
  const br=await chromium.launch();const ctx=await br.newContext({viewport:{width:430,height:1100}});const pg=await ctx.newPage();
  const errs=[];pg.on('pageerror',x=>errs.push(String(x)));pg.on('console',m=>{if(m.type()==='error'&&!/ERR_|Failed to load|fonts|net::/.test(m.text()))errs.push(m.text());});
  pg.on('dialog',d=>{errs.push('unexpected dialog: '+d.message());d.dismiss();});
- await ctx.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.31-dev21'})});
+ await ctx.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.31-dev22'})});
    const b=JSON.parse(r.request().postData());let out;
    if(b.action==='mgrLogin')out=e.X.mgrLogin(b.entityId,b.pin);else if(b.action==='mgrExpList')out=e.X.mgrExpList(b.entityId,b.pin,b.month);else if(b.action==='mgrExpDecide')out=e.X.mgrExpDecide(b.entityId,b.pin,b.claimId,b.decision,b.note,b.cuts);
    else if(b.action==='mgrDashboard')out={ok:true,asOf:new Date().toISOString(),summary:{sales:0,orders:0,salesmen:1,newRetailers:0,newDistributors:0,target:0,achievement:null},incentives:[],team:[],products:[],distributors:[],note:''};

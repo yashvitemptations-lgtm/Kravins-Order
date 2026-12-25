@@ -11,7 +11,7 @@ const SHOTS=process.argv[2]||'/tmp';let STEP='start',PG=null;
  e.X.setupHrSheet();e.X.hrSyncEmployees({pin:'0000'});
  const br=await chromium.launch();const pg=PG=await br.newPage({viewport:{width:1200,height:1000}});
  const errs=[];pg.on('pageerror',x=>errs.push(String(x)));pg.on('console',m=>{if(m.type()==='error'&&!/ERR_|Failed to load|fonts|net::/.test(m.text()))errs.push(m.text());});
- await pg.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.31-dev21'})});
+ await pg.route('https://script.google.com/**',async r=>{if(r.request().method()==='GET')return r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify({ok:true,version:'2026.12.31-dev22'})});
    const b=JSON.parse(r.request().postData());const fn=e.X[b.action];const out=fn?fn(b):{ok:false,error:'no such action '+b.action};
    r.fulfill({contentType:'application/json',headers:{'access-control-allow-origin':'*'},body:JSON.stringify(out)});});
  await pg.goto('file://'+require('path').resolve(__dirname,'../../kravins-order-dev/hr.html'));
