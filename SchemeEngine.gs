@@ -463,7 +463,9 @@ function tabRows_(ss, name, ncols){
 }
 function deleteRowsByOid_(ss, name, oid){
   var sh = ss.getSheetByName(name); if (!sh) return;
-  for (var r = sh.getLastRow(); r >= 2; r--) if (String(sh.getRange(r,1).getValue()) === oid) sh.deleteRow(r);
+  var n = sh.getLastRow(); if (n < 2) return;
+  var col = sh.getRange(2, 1, n - 1, 1).getValues();      // ONE read instead of one read per row
+  for (var r = col.length - 1; r >= 0; r--) if (String(col[r][0]) === oid) sh.deleteRow(r + 2);
 }
 function appendMany_(sh, rows){ if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows); }
 function budgetRowsMapped_(ss){
@@ -484,9 +486,11 @@ function submitOrderV2(order){
       return { ok: true, duplicate: true, oid: oid, message: 'Order already received - nothing changed' };
     // 2) clean any half-finished earlier attempt of this same order
     var budSh = ss.getSheetByName(TAB_BUDGET_LEDGER), bud = budgetRowsMapped_(ss);
+    var released_ = false;
     bud.filter(function(r){ return r.type === 'RESERVE' && r.requestId.indexOf(oid + '|') === 0; }).forEach(function(r){
       var d = budgetDecide(budgetRowsMapped_(ss), { requestId: r.requestId, scheme: r.scheme, type: 'RELEASE' });
-      if (d.action === 'APPEND') appendBudget_(budSh, d.row); });
+      if (d.action === 'APPEND') { appendBudget_(budSh, d.row); released_ = true; } });
+    if (released_) bud = budgetRowsMapped_(ss);
     deleteRowsByOid_(ss, TAB_ORDER_SCHEME, oid); deleteRowsByOid_(ss, TAB_BENEFIT_LEDGER, oid);
     // 3) server-side truth: prices come from the product master, not the phone
     var c = loadSchemeContext_(), items = [];
@@ -501,7 +505,7 @@ function submitOrderV2(order){
     var eo = { oid: oid, smId: order.smId, distributor: order.distributor, bid: order.bid, date: today, items: items, offline: false };
     var rows = orders.map(function(r){ return { oid: String(r[0]), date: r[1] instanceof Date ? Utilities.formatDate(r[1],'Asia/Kolkata','yyyy-MM-dd') : String(r[1]).slice(0,10), status: String(r[3]), bid: String(r[6]) }; });
     c.orderCountInMonth = countConfirmedOrdersInMonth(rows, eo.bid, today.slice(0,7), oid);
-    var used = {}; budgetRowsMapped_(ss).forEach(function(r){ used[r.scheme] = RuleCore.round2((used[r.scheme]||0) + (r.type === 'RESERVE' ? r.amount : -r.amount)); });
+    var used = {}; bud.forEach(function(r){ used[r.scheme] = RuleCore.round2((used[r.scheme]||0) + (r.type === 'RESERVE' ? r.amount : -r.amount)); });
     c.budgetUsed = used;
     var ev = evaluateSchemes(eo, c);
     var diffs = compareProvisional(order.provisional, ev);
