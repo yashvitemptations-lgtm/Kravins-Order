@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.30-dev19';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.31-dev20';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -85,10 +85,19 @@ function doGet(e) {
   return out(r);
 }
 
+// Sheet-writing actions that have no lock of their own. Without this, two people saving at the same second can overwrite each
+// other's row (found in the 50-user load test: 4 of 50 new salesmen vanished). One at a time, up to 25 s, then "Busy - retry".
+var SERIAL_WRITES_ = { saveVisit:1, submitOrder:1, addParty:1, addProduct:1, addSalesman:1, addDistributor:1, addBuyer:1, updateStatus:1, editOrder:1, cancelOrder:1,
+  transferParty:1, saveProduct:1, savePartyAccess:1, bulkImportParties:1, savePartyAllocations:1, updatePartyStatus:1, deactivateSalesman:1, deactivateDistributor:1,
+  updatePartyFull:1, submitEditRequest:1, resolveEditRequest:1, saveDistPartyAllocations:1 };
 function doPost(e) {
-  var r;
+  var r, wlock = null;
   try {
     var b = JSON.parse(e.postData.contents);
+    if (SERIAL_WRITES_[b.action]) {
+      wlock = LockService.getScriptLock();
+      if (!wlock.tryLock(25000)) { wlock = null; return out({ ok:false, retry:true, error:'Busy - please try again' }); }
+    }
     if      (b.action === 'submitOrder')    r = saveOrder(b.order);
     else if (b.action === 'submitOrderV2')  r = submitOrderV2(b.order);      // DEV: scheme-aware submit
     else if (b.action === 'cancelOrderV2')  r = cancelOrderV2(b.orderId, b.reason, b.actor);
@@ -246,6 +255,8 @@ function doPost(e) {
     else r = {ok:false, error:'Unknown action'};
   } catch(e) {
     r = {ok:false, error:e.toString()};
+  } finally {
+    if (wlock) { try { wlock.releaseLock(); } catch (x) {} }
   }
   return out(r);
 }
@@ -1216,7 +1227,7 @@ function saveVisit(v) {
   var now  = new Date();
   var date = Utilities.formatDate(now, 'Asia/Kolkata', 'yyyy-MM-dd');
   var time = Utilities.formatDate(now, 'Asia/Kolkata', 'HH:mm:ss');
-  var vid  = 'V-' + String(now.getTime());
+  var vid  = 'V-' + String(now.getTime()) + '-' + Math.floor(Math.random() * 1000);   // two visits in the same millisecond must not share an id
   sheet.appendRow([
     vid, date, time,
     String(v.smId||'').trim(), String(v.smName||'').trim(),
