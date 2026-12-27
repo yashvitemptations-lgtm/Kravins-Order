@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.31-dev22';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.31-dev23';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -62,8 +62,8 @@ function doGet(e) {
     else if (p.action === 'distPaid')     r = distPaidList(p.distId);
     else if (p.action === 'distIsSS')     r = distIsSS(p.distId);
     else if (p.action === 'products')     r = getProducts();
-    else if (p.action === 'salesmen')     r = getSalesmen();
-    else if (p.action === 'distributors') r = getDistributors();
+    else if (p.action === 'salesmen')     r = publicList_(getSalesmen(), 'salesmen', p.apin);
+    else if (p.action === 'distributors') r = publicList_(getDistributors(), 'distributors', p.apin);
     else if (p.action === 'buyers')       r = getBuyers(p.smId);
     else if (p.action === 'parties')      r = getParties(p.smId);
     else if (p.action === 'partyDetail')  r = getPartyDetail(p.id);
@@ -90,10 +90,45 @@ function doGet(e) {
 var SERIAL_WRITES_ = { saveVisit:1, submitOrder:1, addParty:1, addProduct:1, addSalesman:1, addDistributor:1, addBuyer:1, updateStatus:1, editOrder:1, cancelOrder:1,
   transferParty:1, saveProduct:1, savePartyAccess:1, bulkImportParties:1, savePartyAllocations:1, updatePartyStatus:1, deactivateSalesman:1, deactivateDistributor:1,
   updatePartyFull:1, submitEditRequest:1, resolveEditRequest:1, saveDistPartyAllocations:1 };
+// ── Access rules (kept light on purpose): the ADMIN console is strongly protected; field users keep their simple PIN login ──
+var ADMIN_ONLY_ = { updateStatus:1, addProduct:1, saveProduct:1, addSalesman:1, addDistributor:1, savePartyAccess:1, bulkImportParties:1, savePartyAllocations:1,
+  updatePartyStatus:1, deactivateSalesman:1, deactivateDistributor:1, resolveEditRequest:1, saveDistPartyAllocations:1, transferParty:1, updatePartyFull:1 };
+var SENSITIVE_FIELDS_ = ['pin','pan','aadhaar','bank','accountNo','ifsc','accountName','docPan','docId','docAddress','docBank','docPhoto'];
+function adminOk_(apin) {
+  var pn = String(apin || '').trim(); if (!pn) return false;
+  var r = verifyPin('ADMIN', pn, 'admin'); return !!(r && r.ok);
+}
+function publicList_(res, key, apin) {
+  if (!res || !res.ok || adminOk_(apin)) return res;
+  var out = JSON.parse(JSON.stringify(res));
+  (out[key] || []).forEach(function(x){ SENSITIVE_FIELDS_.forEach(function(f){ delete x[f]; }); });
+  return out;
+}
+// field routes: the salesman must exist and be active (no PIN needed - orders must never be blocked by login friction)
+function knownSalesman_(id) {
+  id = String(id || '').trim(); if (!id) return false;
+  var sms = getSalesmen().salesmen || [];
+  for (var i = 0; i < sms.length; i++) if (sms[i].id === id) return sms[i].active !== false;
+  return false;
+}
+function accessCheck_(b) {
+  var a = b.action;
+  if (ADMIN_ONLY_[a]) return adminOk_(b.apin) ? null : { ok:false, error:'Admin PIN required - please log in again', auth:true };
+  if (adminOk_(b.apin)) return null;
+  var sm = '';
+  if (a === 'submitOrder' || a === 'submitOrderV2') sm = (b.order || {}).smId;
+  else if (a === 'saveVisit') sm = (b.visit || b).smId;
+  else if (a === 'addParty') sm = (b.party || {}).addedBy || (b.party || {}).smId;
+  else if (a === 'editOrder' || a === 'cancelOrder' || a === 'cancelOrderV2') sm = b.actor;
+  else return null;
+  if (a === 'addParty' && !sm) return null;                       // older app versions: no owner field
+  return knownSalesman_(sm) ? null : { ok:false, error:'Unknown or inactive salesman - please log in again', auth:true };
+}
 function doPost(e) {
   var r, wlock = null;
   try {
     var b = JSON.parse(e.postData.contents);
+    var denied = accessCheck_(b); if (denied) return out(denied);
     if (SERIAL_WRITES_[b.action]) {
       wlock = LockService.getScriptLock();
       if (!wlock.tryLock(25000)) { wlock = null; return out({ ok:false, retry:true, error:'Busy - please try again' }); }

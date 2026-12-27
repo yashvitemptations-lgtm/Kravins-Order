@@ -214,9 +214,15 @@ function hrExpPutClaim_(ss, c){
   var row = [c.claimId, c.empId, c.month, c.status, c.claimed, c.allowed, c.approved, c.advanceAdj, c.net, c.channel, c.submittedAt, c.mgrBy, c.mgrAt, c.mgrNote, c.verBy, c.verAt, c.verNote, c.paidBy, c.paidAt, c.payRef, c.payMode, c.payDate, c.paidAmount, c.policy];
   if (c.line) hrPut_(ss.getSheetByName('Exp_Claims'), 'Exp_Claims', c.line, row); else { hrAppend_(ss, 'Exp_Claims', row); c.line = ss.getSheetByName('Exp_Claims').getLastRow(); }
 }
-function hrExpClaimView_(ss, c, emps){
-  var e = (emps || hrAttEmps_(ss)).map[c.empId] || {}, out = JSON.parse(JSON.stringify(c)); out.name = e.name || c.empId; out.designation = e.designation || ''; delete out.line; out.payDue = hrExpDue_(hrCycleCfg_(ss), c.month, c.empId);
-  var ents = hrExpEntries_(ss).filter(function(x){ return x.claimId === c.claimId; });
+// read once per request, not once per claim (the list for 25 claims used to take 22 s)
+function hrExpViewCtx_(ss, emps){
+  var by = {}; hrExpEntries_(ss).forEach(function(x){ if (x.claimId) (by[x.claimId] = by[x.claimId] || []).push(x); });
+  return { ents:by, cfg:hrCycleCfg_(ss), emps:emps || hrAttEmps_(ss) };
+}
+function hrExpClaimView_(ss, c, emps, vc){
+  vc = vc || hrExpViewCtx_(ss, emps);
+  var e = vc.emps.map[c.empId] || {}, out = JSON.parse(JSON.stringify(c)); out.name = e.name || c.empId; out.designation = e.designation || ''; delete out.line; out.payDue = hrExpDue_(vc.cfg, c.month, c.empId);
+  var ents = vc.ents[c.claimId] || [];
   out.entries = ents.map(function(x){ var y = JSON.parse(JSON.stringify(x)); delete y.line; return y; });
   return out;
 }
@@ -454,7 +460,8 @@ function mgrExpList(entityId, pin, month){
   var ss = hrSS_(); if (!ss) return hrNoSheet_(); if (!hrExpEnsure_(ss, false)) return { ok:false, retry:true, error:'Busy - please try again' };
   var rp = hrMgrReports_(ss, String(entityId).trim()), set = {}; rp.ids.forEach(function(i){ set[i] = 1; });
   var claims = hrExpClaims_(ss).filter(function(c){ return set[c.empId]; }), emps = rp.emps, cats = hrExpCats_(ss);
-  function view(c){ var o = hrExpClaimView_(ss, c, emps); o.entries.forEach(function(e){ e.kind = (cats[e.category] || {}).kind || ''; }); return o; }
+  var vc = hrExpViewCtx_(ss, emps);
+  function view(c){ var o = hrExpClaimView_(ss, c, emps, vc); o.entries.forEach(function(e){ e.kind = (cats[e.category] || {}).kind || ''; }); return o; }
   return { ok:true, pending:claims.filter(function(c){ return c.status === 'SUBMITTED'; }).map(view), recent:claims.filter(function(c){ return c.status !== 'SUBMITTED' && c.status !== 'DRAFT'; }).sort(function(a, b){ return a.claimId < b.claimId ? 1 : -1; }).slice(0, 20).map(function(c){ var o = hrExpClaimView_(ss, c, emps); delete o.entries; return o; }) };
 }
 function mgrExpDecide(entityId, pin, claimId, decision, note, cuts){
@@ -522,7 +529,8 @@ function hrExpSetting(b){
 function hrExpClaims(b){
   var g = hrExpGate_(b, 'exp.view'); if (g.fail) return g.fail; var ss = g.ss, month = String(b.month || ''), st = String(b.status || '').toUpperCase(), emp = String(b.empId || '').trim(), emps = hrAttEmps_(ss);
   var list = hrExpClaims_(ss).filter(function(c){ return (!month || c.month === month) && (!st || c.status === st) && (!emp || c.empId === emp); }).sort(function(a, c){ return a.claimId < c.claimId ? 1 : -1; });
-  return { ok:true, claims:list.map(function(c){ var o = hrExpClaimView_(ss, c, emps); delete o.entries; return o; }) };
+  var vc = hrExpViewCtx_(ss, emps);
+  return { ok:true, claims:list.map(function(c){ var o = hrExpClaimView_(ss, c, emps, vc); delete o.entries; return o; }) };
 }
 function hrExpClaim(b){
   var g = hrExpGate_(b, 'exp.view'); if (g.fail) return g.fail; var ss = g.ss, c = hrExpClaims_(ss).filter(function(x){ return x.claimId === String(b.claimId || ''); })[0]; if (!c) return { ok:false, error:'Claim not found' };
@@ -582,7 +590,7 @@ function hrExpDue(b){
 function hrExpPayBatch(b){
   return lockedRun_(function(){
     var g = hrExpGate_(b, 'exp.verify', false, true); if (g.fail) return g.fail; var ss = g.ss, a = g.a, ids = (b.claimIds || []).map(String);
-    if (!ids.length) return { ok:false, error:'Tick the claims to pay' }; if (ids.length > 100) return { ok:false, error:'Pay at most 100 claims at a time' };
+    if (!ids.length) return { ok:false, error:'Tick the claims to pay' }; if (ids.length > 60) return { ok:false, error:'Pay at most 60 claims at a time (each takes a few seconds)' };
     if (ids.filter(function(x, i){ return ids.indexOf(x) !== i; }).length) return { ok:false, error:'A claim is ticked twice' };
     var all = hrExpClaims_(ss), picked = [];
     for (var i = 0; i < ids.length; i++) {
