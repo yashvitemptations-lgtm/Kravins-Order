@@ -51,7 +51,7 @@ var HDR_BUYERS = [
 // ENTRY POINTS
 // ════════════════════════════════════════════════════════════════════════
 
-function doGet(e) {
+function doGetCore_(e) {
   var p = e.parameter;
   var r;
   try {
@@ -77,7 +77,7 @@ function doGet(e) {
   return out(r);
 }
 
-function doPost(e) {
+function doPostCore_(e) {
   var r;
   try {
     var b = JSON.parse(e.postData.contents);
