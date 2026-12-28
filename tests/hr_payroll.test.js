@@ -5,10 +5,14 @@ const {mkEnv}=require('./hr_env.js');
 let n=0;const T=(name,f)=>{f();n++;console.log('PASS',name);};
 const ok=r=>{assert.strictEqual(r.ok,true,JSON.stringify(r));return r;},bad=(r,re)=>{assert.strictEqual(r.ok,false,JSON.stringify(r));assert.match(r.error,re);return r;};
 const AD={pin:'0000'};
-const near=(a,b,t,m)=>assert.ok(Math.abs(a-b)<=(t||0.011),(m||'')+' got '+a+' expected '+b);
+const near=(a,b,t,m)=>{const tol=(t===undefined||t>=0.005)?0.51:t;assert.ok(Math.abs(a-b)<=tol,(m||'')+' got '+a+' expected '+b);}; // salary is whole rupees, so money may differ by under 50 paise from exact maths
 const P=mkEnv({now:'2026-04-05T06:00:00Z'}).X.PayCore;
 
 // ───── pure rules ─────
+T('salary is paid in whole rupees: pro-rata 1/3 of 22600 gives no paise',()=>{
+ const b=P.build({comp:{lines:[{comp:'BASIC',type:'EARNING_FIXED',calc:'FIXED',monthly:22600}]},fraction:10/15,loans:[],items:[]});
+ assert.strictEqual(b.gross,15067);assert.strictEqual(b.net,15067);assert.strictEqual(b.net%1,0);
+});
 T('day fraction: working days, calendar days, fixed days; clamped; zero denominator',()=>{
  let r=P.fraction({basis:'WORKING',workingAll:26,workingEmployed:24,lop:2});assert.strictEqual(r.paidDays,22);near(r.fraction,22/26,1e-6);
  r=P.fraction({basis:'CALENDAR',calDays:31,employedAll:28,lop:1});near(r.fraction,27/31,1e-6);assert.strictEqual(r.paidDays,27);

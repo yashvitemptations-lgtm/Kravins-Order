@@ -16,6 +16,7 @@ var PayCore = (function(){
     reopen:  { from:['FROZEN'],                        to:'DRAFT',     perm:'payroll.approve', needNote:true }
   };
   function r2(x){ return Math.round(Number(x) * 100) / 100; }
+  function r0(x){ return Math.round(Number(x)); }   // whole rupees - salary is paid without paise
   function num(x){ var n = Number(x); return isNaN(n) ? 0 : n; }
   function validMonth(m){ return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(m || '')); }
   function step(status, act){
@@ -58,10 +59,10 @@ var PayCore = (function(){
       var full = num(l.monthly), amount = 0, flag = '';
       if (l.calc === 'EXTERNAL') flag = 'INCENTIVE';
       else if (l.calc === 'MANUAL') flag = 'MANUAL';
-      else if (l.type === 'EARNING_FIXED') { amount = r2(full * f); res.fixedEarned += amount; }
+      else if (l.type === 'EARNING_FIXED') { amount = r0(full * f); res.fixedEarned += amount; }
       else if (l.type === 'EARNING_VARIABLE') { amount = r2(full); res.variable += amount; }
       else if (l.type === 'DEDUCTION') { amount = r2(full); res.structDed += amount; }
-      else if (l.type === 'EMPLOYER') { amount = r2(full * f); res.employer += amount; }
+      else if (l.type === 'EMPLOYER') { amount = r0(full * f); res.employer += amount; }
       res.lines.push({ comp:l.comp, name:l.name, type:l.type, full:full, amount:amount, flag:flag, source:l.source || '' });
     });
     (o.loans || []).forEach(function(x){ res.loanTotal += num(x.amount); });
@@ -69,7 +70,7 @@ var PayCore = (function(){
     ['fixedEarned', 'variable', 'structDed', 'employer', 'loanTotal', 'addTotal', 'dedItemTotal'].forEach(function(k){ res[k] = r2(res[k]); });
     res.gross = r2(res.fixedEarned + res.variable + res.addTotal);
     res.deductions = r2(res.structDed + res.loanTotal + res.dedItemTotal);
-    res.net = r2(res.gross - res.deductions);
+    res.gross = r0(res.gross); res.deductions = r0(res.deductions); res.net = r0(res.gross - res.deductions);
     return res;
   }
   // loan: {principal, instalment, startMonth, status}; recs: [{loanId, month, amount, kind}] (RECOVERED rows count; SKIP/CHANGE are overrides; VOID is ignored)
@@ -113,13 +114,13 @@ var PayCore = (function(){
     if (ln) { ln.amount = t; ln.full = t; ln.flag = ''; ln.source = 'INCENTIVE_ENGINE'; }
     else built.lines.push({ comp:'INCENTIVE', name:'Incentive', type:'EARNING_VARIABLE', full:t, amount:t, flag:'', source:'INCENTIVE_ENGINE' });
     built.variable = r2(built.variable + t); built.incentive = t;
-    built.gross = r2(built.fixedEarned + built.variable + built.addTotal); built.net = r2(built.gross - built.deductions);
+    built.gross = r2(built.fixedEarned + built.variable + built.addTotal); built.gross = r0(built.gross); built.net = r0(built.gross - built.deductions);
     return built;
   }
   // approved expense claims paid with salary: a separate "Reimbursement" amount - never part of gross
   function addReimb(built, items){
     var t = 0; (items || []).forEach(function(x){ t += num(x.amount); }); t = r2(t);
-    built.reimb = t; built.net = r2(built.gross - built.deductions + t);
+    built.reimb = t; built.net = r0(built.gross - built.deductions + t);
     return built;
   }
   return { addReimb:addReimb, addIncentive:addIncentive, BASES:BASES, ABSENT_RULES:ABSENT_RULES, MODES:MODES, FLOW:FLOW, validMonth:validMonth, step:step, fraction:fraction, lop:lop, build:build, loanDue:loanDue, validLoan:validLoan, validItem:validItem, r2:r2 };
