@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.31-dev23';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.31-dev24';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -1230,7 +1230,8 @@ function verifyPin(id, pin, role) {
 
   if (role === 'admin') {
     // Admin PIN stored in Script Properties for security
-    var adminPin = PropertiesService.getScriptProperties().getProperty('ADMIN_PIN') || '0000';
+    var adminPin = String(PropertiesService.getScriptProperties().getProperty('ADMIN_PIN') || '').trim();
+    if (!adminPin || adminPin === '0000') return {ok:false, error:'Admin PIN is not set - set ADMIN_PIN (not 0000) in Script Properties'};   // never accept a default PIN
     if (String(pin).trim() !== adminPin) return {ok:false, error:'Incorrect admin PIN'};
     return {ok:true, id:'ADMIN', name:'Admin'};
   }
