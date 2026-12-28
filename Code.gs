@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.31-dev24';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.31-dev25';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -52,10 +52,22 @@ var HDR_BUYERS = [
 // ENTRY POINTS
 // ════════════════════════════════════════════════════════════════════════
 
+// Read cache: a screen that was just computed is reused until ANY write happens (every POST bumps the data version), or 2 minutes.
+// Result is identical to recomputing, but the 25-second dashboard of a busy sheet becomes instant on repeat opens.
+var CACHEABLE_GETS_ = { dashboard:1, orders:1, parties:1, products:1, visits:1, visitStats:1, distAlloc:1, partyAccess:1, buyers:1, distPaid:1 };
+function dataVer_() { try { return CacheService.getScriptCache().get('dv') || '0'; } catch (x) { return '0'; } }
+function bumpDataVer_() { try { CacheService.getScriptCache().put('dv', String(new Date().getTime()) + Math.floor(Math.random() * 1000), 21600); } catch (x) {} }
 function doGet(e) {
   var p = e.parameter;
-  var r;
+  var r, ckey = '';
   try {
+    if (CACHEABLE_GETS_[p.action]) {
+      var ks = Object.keys(p).filter(function(k){ return k !== 't' && k !== 'apin' && k !== 'v'; }).sort().map(function(k){ return k + '=' + p[k]; }).join('&');
+      var h = Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, ks + '|' + dataVer_()));
+      ckey = 'g' + h;
+      var hit = CacheService.getScriptCache().get(ckey);
+      if (hit) return ContentService.createTextOutput(hit).setMimeType(ContentService.MimeType.JSON);
+    }
     if      (p.action === 'dashboard')    r = getDashboard(p.smId, p.month, p.year, p.dateFrom, p.dateTo);
     else if (p.action === 'orders')       r = getOrders(p.smId, p.distId);
     else if (p.action === 'auditLog')     r = distAuditLog(p.orderId);
@@ -82,6 +94,7 @@ function doGet(e) {
   } catch(e) {
     r = {ok:false, error:e.toString()};
   }
+  if (ckey && r && r.ok) { try { var js = JSON.stringify(r); if (js.length < 90000) CacheService.getScriptCache().put(ckey, js, 120); } catch (x) {} }
   return out(r);
 }
 
@@ -291,6 +304,7 @@ function doPost(e) {
   } catch(e) {
     r = {ok:false, error:e.toString()};
   } finally {
+    bumpDataVer_();                                   // any POST may have changed data: cached screens are dropped
     if (wlock) { try { wlock.releaseLock(); } catch (x) {} }
   }
   return out(r);
