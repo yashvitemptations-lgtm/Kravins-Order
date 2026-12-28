@@ -4,7 +4,7 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 var SHEET_ID = '174sQJSqaTZDcJFZWVtVMe6Df4D1f0Lg0h1RRkGc397c';
-var APP_VERSION = '2026.12.31-dev25';   // bump on every deployment; pages compare against this
+var APP_VERSION = '2026.12.31-dev26';   // bump on every deployment; pages compare against this
 
 var TAB_ORDERS      = 'Orders';
 var TAB_PARTIES     = 'New_Parties';
@@ -581,6 +581,7 @@ function saveSalesman(s) {
     var rows = sheet.getRange(2,1,sheet.getLastRow()-1,1).getValues();
     for (var i=0; i<rows.length; i++) {
       if (String(rows[i][0]).trim() === String(s.id).trim()) {
+        if (!s.pin) rowData[8] = String(sheet.getRange(i+2, 9).getValue() || '');          // a blank PIN on an update means "unchanged"
         sheet.getRange(i+2, 1, 1, HDR_SALESMEN.length).setValues([rowData]);
         return {ok:true, action:'updated'};
       }
@@ -637,6 +638,7 @@ function saveDistributor(d) {
     var rows = sheet.getRange(2,1,sheet.getLastRow()-1,1).getValues();
     for (var i=0; i<rows.length; i++) {
       if (String(rows[i][0]).trim() === String(d.id).trim()) {
+        if (!d.pin) rowData[6] = String(sheet.getRange(i+2, 7).getValue() || '');          // a blank PIN on an update means "unchanged", never "wipe it"
         sheet.getRange(i+2, 1, 1, HDR_DISTRIBUTORS.length).setValues([rowData]);
         return {ok:true, action:'updated'};
       }
